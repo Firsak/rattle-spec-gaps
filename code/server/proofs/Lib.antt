@@ -1,0 +1,107 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, drop_at, drop_next, has_some, take_next, written_next
+from Rattle.server.crate.needs use at_most-returns-then-i-len-goal, same-returns-then-i-len-goal, save-loop-i-preserved-goal,
+    save-returns-clause-saves-goal
+from Rattle.server.specs use edited, insert, may_edit, may_read, owns, saved, saved_one, sees, sort, view
+from Rattle.server.types use Change, Doc, Item, User
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from native.Bool use eqb
+from native.List use drop, drop-drop, drop-set_of_lt, drop_of_length-le, get_elem?, length, length-set, set, take, take_of_length-le
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub insert-length : (x : Item) (ys : List Item) → length (insert x ys) ≡ suc (length ys)
+insert-length x [] = refl
+insert-length x (y ∷ ys) = grind_qf (insert-length x ys)
+
+pub sort-length : (xs : List Item) → length (sort xs) ≡ length xs
+sort-length [] = refl
+sort-length (x ∷ xs) = insert-length x (sort xs) ∙ ap suc (sort-length xs)
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc, drop_next, take_next, drop_of_length-le, sort-length)
+
+-- `b` has run out and `a` hasn't.
+pub same-returns-then-i-len {𝓁} : same-returns-then-i-len-goal {𝓁}
+same-returns-then-i-len known =
+    let more = has_some known.args.a.now known.loop-i.i grind in
+    grind (drop_at known.args.a.now known.loop-i.i more.1, drop_of_length-le, known.loop-i.invariant)
+
+pub at_most-returns-then-i-len {𝓁} : at_most-returns-then-i-len-goal {𝓁}
+at_most-returns-then-i-len known =
+    let more = has_some known.args.a.now known.loop-i.i grind in
+    grind (drop_at known.args.a.now known.loop-i.i more.1, drop_of_length-le, known.loop-i.invariant)
+
+-- What one more document adds to the answers about ownership and sight.
+owns-next : (p : User) (target : ℕ) (d : Doc) (ds : List Doc)
+    → owns p target (view p (d ∷ ds)) ≡ (may_edit p target d || owns p target (view p ds))
+owns-next p target d ds = grind_qf
+
+sees-next : (p : User) (target : ℕ) (d : Doc) (ds : List Doc)
+    → sees target (view p (d ∷ ds)) ≡ ((eqb d.id target && may_read p d) || sees target (view p ds))
+sees-next p target d ds = grind_qf
+
+-- One turn of `save`'s loop, on lists alone: the document at `i` becomes what it is after saving.
+saves-next : (p : User) (target : ℕ) (c : Change) (db all : List Doc) (i : ℕ) (d new : Doc) → get_elem? db i ≡ some d
+    → new ≡ saved_one p target c d
+    → take i db ++ saved p target c (drop i db) ≡ all
+    → take (i + 1) (set db i new) ++ saved p target c (drop (i + 1) (set db i new)) ≡ all
+saves-next p target c db all i d new at is before =
+    let fits : i < length db = at_bound db i at in
+    let rest : drop (i + 1) (set db i new) ≡ drop (i + 1) db = drop-set_of_lt (i + 1) db i new omega in
+    let turn : saved p target c (drop i db) ≡ new ∷ saved p target c (drop (i + 1) db) =
+          ap (saved p target c) (drop_next db i at) ∙ ap (λ e. e ∷ saved p target c (drop (i + 1) db)) (sym is) in
+    grind only (written_next db i new fits, rest, turn, before, append_assoc)
+
+pub save-loop-i-preserved {𝓁} : save-loop-i-preserved-goal {𝓁}
+save-loop-i-preserved known =
+    let p = known.args.caller.now in
+    let target = known.args.target in
+    let c = known.args.change.now in
+    let db = known.loop-i.db in
+    let i = known.loop-i.i in
+    let d = known.element-db.value in
+    let new = known.borrow-doc.new in
+    let was = known.loop-i.invariant in
+    let fits : i < length db = at_bound db i known.element-db.is in
+    let changed : new ≡ saved_one p target c d =
+          elim known.after-if-can_read.branch
+            [ inl way ↦ elim way.if-owner-id.branch [ inl own ↦ grind_qf | inr other ↦ grind_qf ]
+            | inr way ↦ elim way.not-then-can_read.branch [ inl other ↦ grind_qf | inr hidden ↦ grind_qf ] ] in
+    let owned : known.after-if-can_read.owned ≡ (known.loop-i.owned || may_edit p target d) =
+          elim known.after-if-can_read.branch
+            [ inl way ↦ elim way.if-owner-id.branch [ inl own ↦ grind_qf | inr other ↦ grind_qf ]
+            | inr way ↦ elim way.not-then-can_read.branch [ inl other ↦ grind_qf | inr hidden ↦ grind_qf ] ] in
+    let seen : known.after-if-can_read.seen ≡ (known.loop-i.seen || (eqb d.id target && may_read p d)) =
+          elim known.after-if-can_read.branch
+            [ inl way ↦ grind_qf
+            | inr way ↦ elim way.not-then-can_read.branch [ inl other ↦ grind_qf | inr hidden ↦ grind_qf ] ] in
+    let first = known.args.db.old in
+    let rest : drop (i + 1) (set db i new) ≡ drop (i + 1) first =
+          drop-set_of_lt (i + 1) db i new omega
+            ∙ sym (drop-drop 1 i db) ∙ ap (drop 1) was.1 ∙ drop-drop 1 i first in
+    let split : drop i first ≡ d ∷ drop (i + 1) first =
+          sym was.1 ∙ drop_next db i known.element-db.is
+            ∙ ap (λ ds. d ∷ ds) (sym (drop-drop 1 i db) ∙ ap (drop 1) was.1 ∙ drop-drop 1 i first) in
+    let ds = drop (i + 1) first in
+    let sight : (known.after-if-can_read.seen || sees target (view p ds)) ≡ sees target (view p first) =
+          grind_qf only (seen, sees-next p target d ds, ap (λ l. sees target (view p l)) split, was.3) in
+    let ours : (known.after-if-can_read.owned || owns p target (view p ds)) ≡ owns p target (view p first) =
+          grind_qf only (owned, owns-next p target d ds, ap (λ l. owns p target (view p l)) split, was.2) in
+    rw known.i.is
+      ( saves-next p target c db (saved p target c first) i d new known.element-db.is changed was.0
+      , rest
+      , ours
+      , sight
+      , rw (length-set db i new) (omega fits) )
+
+pub save-returns-clause-saves {𝓁} : save-returns-clause-saves-goal {𝓁}
+save-returns-clause-saves known =
+    let done : length known.loop-i.db ≤ known.loop-i.i = grind in
+    let was = known.loop-i.invariant.0 in
+    known.end-db ∙ grind only (take_of_length-le known.loop-i.db done, drop_of_length-le known.loop-i.db done, append-nil, was)

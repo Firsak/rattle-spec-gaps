@@ -1,0 +1,119 @@
+-- Policies as data: a list of rules over a closed language of conditions.
+-- A condition is syntax, not a function, so theorems below hold of every policy that can be written.
+from Prim.Native.Nat use ℕ
+from native.Bool use eqb
+from overlay.Model use Meta, Role, User, admin, contains, member
+from std.Bool use Bool, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, refl, ◌≡◌
+
+pub data Cond : Type 0 where
+  always : Cond
+  owns : Cond
+  is_shared : Cond
+  is_admin : Cond
+  other_tenant : Cond
+  both : Cond → Cond → Cond
+  either : Cond → Cond → Cond
+  negate : Cond → Cond
+
+-- What a permit shows: the ordinary fields, or the internal note as well.
+pub data Grant : Type 0 where
+  basic : Grant
+  full : Grant
+
+pub data Rule : Type 0 where
+  permit : Cond → Grant → Rule
+  forbid : Cond → Rule
+
+abbrev pub admin_role : Role → Bool
+admin_role member = false
+admin_role admin = true
+
+-- Conditions read a document's metadata only: the type leaves no way to ask about its content.
+abbrev pub holds : Cond → User → Meta → Bool
+holds always p m = true
+holds owns p m = eqb m.owner p.id
+holds is_shared p m = contains p.id m.shared
+holds is_admin p m = admin_role p.role
+holds other_tenant p m = not (eqb m.tenant p.tenant)
+holds (both a b) p m = holds a p m && holds b p m
+holds (either a b) p m = holds a p m || holds b p m
+holds (negate a) p m = not (holds a p m)
+
+abbrev pub forbidden : List Rule → User → Meta → Bool
+forbidden [] p m = false
+forbidden (permit c g ∷ rs) p m = forbidden rs p m
+forbidden (forbid c ∷ rs) p m = holds c p m || forbidden rs p m
+
+abbrev pub permitted : List Rule → User → Meta → Bool
+permitted [] p m = false
+permitted (permit c g ∷ rs) p m = holds c p m || permitted rs p m
+permitted (forbid c ∷ rs) p m = permitted rs p m
+
+abbrev pub grants_note : List Rule → User → Meta → Bool
+grants_note [] p m = false
+grants_note (permit c basic ∷ rs) p m = grants_note rs p m
+grants_note (permit c full ∷ rs) p m = holds c p m || grants_note rs p m
+grants_note (forbid c ∷ rs) p m = grants_note rs p m
+
+-- The two decisions. Default deny, and a forbid overrides every permit.
+abbrev pub can_read : List Rule → User → Meta → Bool
+can_read pol p m = permitted pol p m && not (forbidden pol p m)
+
+abbrev pub can_see_note : List Rule → User → Meta → Bool
+can_see_note pol p m = grants_note pol p m && not (forbidden pol p m)
+
+-- Laws of the policy language. Each holds of every policy, every person and every document.
+
+-- With no permit that applies, nothing is readable.
+pub default_deny : (pol : List Rule) (p : User) (m : Meta)
+    → permitted pol p m ≡ false → can_read pol p m ≡ false
+default_deny pol p m h = ap (λ b. b && not (forbidden pol p m)) h
+
+-- One forbid that applies is enough, whatever the permits say.
+pub forbid_overrides : (pol : List Rule) (p : User) (m : Meta)
+    → forbidden pol p m ≡ true → can_read pol p m ≡ false
+forbid_overrides pol p m h = grind_qf (h)
+
+-- A note is visible only on a document that is readable.
+grants_note_permitted : (pol : List Rule) (p : User) (m : Meta)
+    → grants_note pol p m ≡ true → permitted pol p m ≡ true
+grants_note_permitted [] p m h = h
+grants_note_permitted (permit c basic ∷ rs) p m h = grind_qf (h, grants_note_permitted rs p m)
+grants_note_permitted (permit c full ∷ rs) p m h = grind_qf (h, grants_note_permitted rs p m)
+grants_note_permitted (forbid c ∷ rs) p m h = grants_note_permitted rs p m h
+
+pub note_needs_read : (pol : List Rule) (p : User) (m : Meta)
+    → can_see_note pol p m ≡ true → can_read pol p m ≡ true
+note_needs_read pol p m h = grind_qf (h, grants_note_permitted pol p m)
+
+-- Adding a forbid never opens anything.
+pub forbid_shrinks : (c : Cond) (pol : List Rule) (p : User) (m : Meta)
+    → can_read (forbid c ∷ pol) p m ≡ true → can_read pol p m ≡ true
+forbid_shrinks c pol p m h = grind_qf (h)
+
+-- The order of rules does not matter: swapping any two neighbours changes no decision, and
+-- neighbour swaps generate every reordering.
+forbidden_swap : (xs : List Rule) (a b : Rule) (ys : List Rule) (p : User) (m : Meta)
+    → forbidden (xs ++ (a ∷ b ∷ ys)) p m ≡ forbidden (xs ++ (b ∷ a ∷ ys)) p m
+forbidden_swap [] (permit c g) (permit c' g') ys p m = refl
+forbidden_swap [] (permit c g) (forbid c') ys p m = refl
+forbidden_swap [] (forbid c) (permit c' g') ys p m = refl
+forbidden_swap [] (forbid c) (forbid c') ys p m = grind_qf
+forbidden_swap (permit c g ∷ xs) a b ys p m = forbidden_swap xs a b ys p m
+forbidden_swap (forbid c ∷ xs) a b ys p m = ap (λ r. holds c p m || r) (forbidden_swap xs a b ys p m)
+
+permitted_swap : (xs : List Rule) (a b : Rule) (ys : List Rule) (p : User) (m : Meta)
+    → permitted (xs ++ (a ∷ b ∷ ys)) p m ≡ permitted (xs ++ (b ∷ a ∷ ys)) p m
+permitted_swap [] (permit c g) (permit c' g') ys p m = grind_qf
+permitted_swap [] (permit c g) (forbid c') ys p m = refl
+permitted_swap [] (forbid c) (permit c' g') ys p m = refl
+permitted_swap [] (forbid c) (forbid c') ys p m = refl
+permitted_swap (permit c g ∷ xs) a b ys p m = ap (λ r. holds c p m || r) (permitted_swap xs a b ys p m)
+permitted_swap (forbid c ∷ xs) a b ys p m = permitted_swap xs a b ys p m
+
+pub order_independent : (xs : List Rule) (a b : Rule) (ys : List Rule) (p : User) (m : Meta)
+    → can_read (xs ++ (a ∷ b ∷ ys)) p m ≡ can_read (xs ++ (b ∷ a ∷ ys)) p m
+order_independent xs a b ys p m =
+    grind_qf only (permitted_swap xs a b ys p m, forbidden_swap xs a b ys p m)

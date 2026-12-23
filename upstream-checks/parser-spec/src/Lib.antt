@@ -1,0 +1,105 @@
+-- The seven published bugs of Rattle's verified parser, as theorems about its specification (anthropics/rattle at
+-- 3237c149, issues #53 and #92 to #95). The parser is proved equal to this grammar, so the proof holds and the
+-- programs are refused all the same: the mistake is in the specification.
+--
+-- Each `bug-…` says that the grammar refuses a program that it was meant to take; each `control-…` that it takes a
+-- program which differs only in the detail at fault. If upstream mends the grammar, a `bug-…` stops checking.
+pub mod Unfold
+
+from Rattle.base.specs.Text use Text
+from Rattle.syntax.specs.Grammar use body, file
+from Rattle.syntax.specs.Input use from_source
+from RattleLemmas.Text use codes
+from std.Bool use Bool, false, true
+from std.Option use Option, none, some
+from parserspec.Unfold use Grammar
+from std.Path use refl, ◌≡◌
+
+abbrev pub is_there : {A : Type 0} → Option A → Bool
+is_there none = false
+is_there (some x) = true
+
+-- Whether the grammar reads the text as a file, or as a function's body. `file` only finds where a body ends, so what
+-- is wrong inside one shows under `takes_body` alone.
+abbrev pub takes_file : Text → Bool
+takes_file text = is_there (file text)
+
+abbrev pub takes_body : Text → Bool
+takes_body text = is_there (body (from_source text))
+
+-- U01, issue #53. A hint before a character or a string, at the head of a match arm.
+pub bug-hint-before-char : takes_body (codes "{ match c { #[allow(unused)] 'a' => 1, _ => 2 } }") ≡ false
+unfolding Grammar
+bug-hint-before-char = refl
+
+pub bug-hint-before-string : takes_body (codes "{ match c { #[allow(unused)] \"a\" => 1, _ => 2 } }") ≡ false
+unfolding Grammar
+bug-hint-before-string = refl
+
+pub control-hint-before-number : takes_body (codes "{ match c { #[allow(unused)] 7 => 1, _ => 2 } }") ≡ true
+unfolding Grammar
+control-hint-before-number = refl
+
+pub control-char-without-hint : takes_body (codes "{ match c { 'a' => 1, _ => 2 } }") ≡ true
+unfolding Grammar
+control-char-without-hint = refl
+
+-- U02, issue #53. A trait whose supertrait is named `spec`, with an empty body.
+pub bug-bound-named-spec : takes_file (codes "trait Shown: spec {}") ≡ false
+unfolding Grammar
+bug-bound-named-spec = refl
+
+pub control-bound-named-spek : takes_file (codes "trait Shown: spek {}") ≡ true
+unfolding Grammar
+control-bound-named-spek = refl
+
+-- U03, issue #53. A target feature clause after an `impl` type.
+pub bug-impl-then-for :
+    takes_file (codes "fn f() -> impl Copy for \"x86-64-v3\" { ghost {} } { 1 }") ≡ false
+unfolding Grammar
+bug-impl-then-for = refl
+
+pub control-type-then-for :
+    takes_file (codes "fn f() -> u8 for \"x86-64-v3\" { ghost {} } { 1 }") ≡ true
+unfolding Grammar
+control-type-then-for = refl
+
+-- U04, issue #92. A block that ends in an inner hint.
+pub bug-block-ends-in-hint : takes_body (codes "{ { #![allow(unused)] } }") ≡ false
+unfolding Grammar
+bug-block-ends-in-hint = refl
+
+pub control-block-after-hint : takes_body (codes "{ { #![allow(unused)] 1 } }") ≡ true
+unfolding Grammar
+control-block-after-hint = refl
+
+-- U05, issue #93. A ghost item in a body, whose type is in braces.
+pub bug-local-ghost : takes_body (codes "{ ghost x: { N } = { 1 }; }") ≡ false
+unfolding Grammar
+bug-local-ghost = refl
+
+pub control-file-ghost : takes_file (codes "ghost x: { N } = { 1 };") ≡ true
+unfolding Grammar
+control-file-ghost = refl
+
+-- U06, issue #94. A hint before a macro whose path starts with `crate`.
+pub bug-hinted-crate-macro : takes_file (codes "#[allow(unused)] crate::m! {}") ≡ false
+unfolding Grammar
+bug-hinted-crate-macro = refl
+
+pub control-crate-macro : takes_file (codes "crate::m! {}") ≡ true
+unfolding Grammar
+control-crate-macro = refl
+
+-- U07, issue #95. A `safe fn` as a statement.
+pub bug-local-safe-fn : takes_body (codes "{ safe fn g() {} }") ≡ false
+unfolding Grammar
+bug-local-safe-fn = refl
+
+pub control-local-fn : takes_body (codes "{ fn g() {} }") ≡ true
+unfolding Grammar
+control-local-fn = refl
+
+pub control-file-safe-fn : takes_file (codes "safe fn g() {}") ≡ true
+unfolding Grammar
+control-file-safe-fn = refl

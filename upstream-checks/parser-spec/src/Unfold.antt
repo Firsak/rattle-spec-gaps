@@ -1,0 +1,58 @@
+-- Written by unfold.py. Do not edit.
+unfoldable pub from Rattle.syntax.specs.AnttText use
+    literal_len, antt_step, close_antt, antt_len
+unfoldable pub from Rattle.syntax.specs.Characters use
+    is_forbidden, has_forbidden
+unfoldable pub from Rattle.syntax.specs.Grammar.Expressions use
+    suffix, operator, statement, block, arm, labeled, any_block_like, field_value, path_expr, clause, clauses,
+    pattern_parameter, closure, keyword_expr, primary, borrow, unary
+unfoldable pub from Rattle.syntax.specs.Grammar.Items use
+    attribute, attributes, generic, generics, predicate, predicates, parameter, visibility, named_field,
+    tuple_field, fields, variant, any_import, impl, ghost_use, declaration, item
+unfoldable pub from Rattle.syntax.specs.Grammar.Patterns use
+    pat, field_pat, literal_pat, path_pat, any_alternative
+unfoldable pub from Rattle.syntax.specs.Grammar.Types use
+    binder, bound, bounds, argument, path, array_length, any_type
+unfoldable pub from Rattle.syntax.specs.Grammar use
+    within, file, body, expansion
+unfoldable pub from Rattle.syntax.specs.Hints use
+    after_bracket, after_hint, after_hints, hints_len, at_hinted_call
+unfoldable pub from Rattle.syntax.specs.Input use
+    prepend, joined, size, drop_bytes, take_bytes, front, upcoming, past_trivia, has_token, opens, closes,
+    close_piece, close_pieces, group_len
+unfoldable pub from Rattle.syntax.specs.ItemText use
+    after_item, item_len
+unfoldable pub from Rattle.syntax.specs.Literals use
+    digit_value, digits_end, append_digits, integer_value, underscores_end, decimal_value, byte_value,
+    from_raw, raw_text, literal_value
+unfoldable pub from Rattle.syntax.specs.Lookahead use
+    same_kind, second_is, at_word, at_byte, closure_is_second, continues_braced_call, starts_braced_call
+unfoldable pub from Rattle.syntax.specs.Notation use
+    repeat, extend
+unfoldable pub from Rattle.syntax.specs.Operators use
+    precedence
+unfoldable pub from Rattle.syntax.specs.Tokens use
+    is_word_byte, word_end, word_token, decimal_end, number_len, closing_quote, quoted, hash_count, starts_raw,
+    closing_raw, raw_string, may_be_raw, starts_raw_name, closing_slash, block_len, punctuation_token, is_wide,
+    wide_len, first_token, starts_comment, after_trivia, skip_trivia, after_comment, unit_len, close_braces,
+    is_opener, is_closer, close_brackets
+unfoldable pub from Rattle.base.specs.Item use
+    child_id
+
+pub unfolding Grammar = (
+    literal_len, antt_step, close_antt, antt_len, is_forbidden, has_forbidden, suffix, operator, statement,
+    block, arm, labeled, any_block_like, field_value, path_expr, clause, clauses, pattern_parameter, closure,
+    keyword_expr, primary, borrow, unary, attribute, attributes, generic, generics, predicate, predicates,
+    parameter, visibility, named_field, tuple_field, fields, variant, any_import, impl, ghost_use, declaration,
+    item, pat, field_pat, literal_pat, path_pat, any_alternative, binder, bound, bounds, argument, path,
+    array_length, any_type, within, file, body, expansion, after_bracket, after_hint, after_hints, hints_len,
+    at_hinted_call, prepend, joined, size, drop_bytes, take_bytes, front, upcoming, past_trivia, has_token,
+    opens, closes, close_piece, close_pieces, group_len, after_item, item_len, digit_value, digits_end,
+    append_digits, integer_value, underscores_end, decimal_value, byte_value, from_raw, raw_text,
+    literal_value, same_kind, second_is, at_word, at_byte, closure_is_second, continues_braced_call,
+    starts_braced_call, repeat, extend, precedence, is_word_byte, word_end, word_token, decimal_end,
+    number_len, closing_quote, quoted, hash_count, starts_raw, closing_raw, raw_string, may_be_raw,
+    starts_raw_name, closing_slash, block_len, punctuation_token, is_wide, wide_len, first_token,
+    starts_comment, after_trivia, skip_trivia, after_comment, unit_len, close_braces, is_opener, is_closer,
+    close_brackets, child_id
+)

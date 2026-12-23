@@ -1,0 +1,930 @@
+-- The matrix. One theorem for each cell: `S01-W1 : W1 s01` is a dot (the twin meets the specification, so the
+-- specification misses the bug), and `S01-W2 : ¬ W2 docs s01` is an X (a counterexample refutes it).
+-- `tools/matrix.py` reads the signatures below and prints the table.
+from Prim.Native.Nat use ℕ
+from native.Bool use eqb, eqb-eq-true_iff
+from overlay.Docs use docs
+from overlay.DocsPolicy use
+    docs_STP, docs_reach, one_tenant, p1_reach, p1_reads, p2_apart, p2_reach, p2_reads, p3_apart, p3_reach, p4_apart,
+    p4_reach, p4_reads
+from overlay.Laws use
+    NI_NIw, NIm_NI, W2_W1, W3_W2, agrees_ids, faithful_FRESH, ids_rows, in_map, in_select, in_sort, lookup_agrees,
+    person_NIm, reach_NIp, reference_MA, reference_NI, reference_NIl, reference_W3, reference_WIT, rows_lookup,
+    rows_status_blind, rows_titles
+from overlay.Model use Doc, In, Meta, Unique, User, admin, meta
+from overlay.Policy use admin_role, can_read, note_needs_read
+from overlay.Server use
+    Item, Patch, Resp, denied, found, get, item, listing, lookup, may_edit, missing, only_text, or_else,
+    reference, search, select, sort_by, status
+from overlay.Specs use Event, FRESH, MA, NI, NIl, NIm, NIp, NIw, STP, TitlesVary, W1, W2, W3, WIT, agrees, ids
+from overlay.Twins use
+    auto_title, bare, blacklist, everything, exists_id, explain, hidden_order, p1, p2, p3, p4, s01, s02, s03, s04,
+    s05, s06, s07, s08, s09, s17, s21, s22, s23, same_tenant, whole
+from overlay.View use Visible, project, rows, rows_complete, rows_sound, view
+from overlay.Worlds use
+    alice, bob, carol, carol_demoted, dave, lunch, lunch', lunch_unshared, picnic, private, private',
+    private_note
+from std.Bool use Bool, cond, false, false≢true, true, true≢false, ◌&&◌, ◌||◌
+from native.List use length
+from std.List use List, [], map, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Readings of an answer, to tell two answers apart.
+abbrev pub total_of : Resp → ℕ
+total_of (listing xs n) = n
+total_of (found v) = 0
+total_of missing = 0
+total_of denied = 0
+
+abbrev pub title_of : Resp → ℕ
+title_of (found v) = v.title
+title_of (listing xs n) = 0
+title_of missing = 0
+title_of denied = 0
+
+abbrev pub note_of : Resp → ℕ
+note_of (found v) = or_else v.note 0
+note_of (listing xs n) = 0
+note_of missing = 0
+note_of denied = 0
+
+abbrev pub head_id : List Item → ℕ
+head_id [] = 0
+head_id (x ∷ xs) = x.id
+
+abbrev pub first_of : Resp → ℕ
+first_of (listing xs n) = head_id xs
+first_of (found v) = 0
+first_of missing = 0
+first_of denied = 0
+
+abbrev pub top_title : List Visible → ℕ
+top_title [] = 0
+top_title (v ∷ vs) = v.title
+
+-- A list of one has no repeated ids.
+alone : (d : Doc) → Unique [ d ]
+alone d = (λ e i. absurd i, tt)
+
+-- ---------------------------------------------------------------- the reference
+
+pub REF-W3 : W3 docs (reference docs)
+REF-W3 = reference_W3 docs
+
+pub REF-W2 : W2 docs (reference docs)
+REF-W2 = W3_W2 docs (reference docs) REF-W3
+
+pub REF-W1 : W1 (reference docs)
+REF-W1 = W2_W1 docs (reference docs) docs_STP.tenants_apart REF-W2
+
+pub REF-NI : NI docs (reference docs)
+REF-NI = reference_NI docs
+
+pub REF-NIw : NIw docs (reference docs)
+REF-NIw = NI_NIw docs (reference docs) REF-NI
+
+pub REF-FRESH : FRESH (reference docs)
+REF-FRESH = faithful_FRESH (reference docs) λ p n. refl
+
+pub REF-NIm : NIm docs (reference docs)
+REF-NIm = person_NIm docs (reference docs) (λ p q n m h. grind (h)) REF-NI
+
+pub REF-NIl : NIl (reference docs)
+REF-NIl = reference_NIl docs
+
+pub REF-MA : MA (reference docs)
+REF-MA = reference_MA docs
+
+pub REF-NIp : NIp docs (reference docs)
+REF-NIp = reach_NIp docs one_tenant docs_reach
+
+pub REF-WIT : WIT (reference docs)
+REF-WIT = reference_WIT docs docs_STP.owner_reads docs_STP.admins_see_notes
+
+pub REF-STP : STP docs
+REF-STP = docs_STP
+
+-- ---------------------------------------------------------------- S01: checks the tenant and not the owner
+
+pub S01-W1 : W1 s01
+S01-W1 p db (get i) j m =
+    let vs = same_tenant p db in
+    let d = ids_rows (λ m. eqb m.tenant p.tenant) bare (λ e. refl) db j
+      (agrees_ids vs (lookup i vs) (lookup_agrees i vs) j m) in
+    (d.0, d.1, d.2, (eqb-eq-true_iff d.0.tenant p.tenant).0 d.3)
+S01-W1 p db (search q) j m = REF-W1 p db (search q) j m
+
+pub S01-W2 : ¬ W2 docs s01
+S01-W2 = λ h. h bob [ private ] (get 10) 10 (inl refl)
+
+pub S01-W3 : ¬ W3 docs s01
+S01-W3 = λ h. S01-W2 (W3_W2 docs s01 h)
+
+pub S01-NIw : ¬ NIw docs s01
+S01-NIw = λ h. absurd (omega (ap title_of (h bob [ private ] [ private' ] (get 10) (inr (refl, refl), tt))))
+
+pub S01-NI : ¬ NI docs s01
+S01-NI = λ h. S01-NIw (NI_NIw docs s01 h)
+
+pub S01-NIm : ¬ NIm docs s01
+S01-NIm = λ h. S01-NI (NIm_NI docs s01 h)
+
+pub S01-NIl : NIl s01
+S01-NIl p db db' (get i) same =
+    ap (λ n. record { who = p.id; tenant = p.tenant; what = get i; status = n; extra = none })
+      (rows_status_blind (λ m. eqb m.tenant p.tenant) bare (λ d. refl) i db db' same)
+S01-NIl p db db' (search q) same = refl
+
+pub S01-FRESH : FRESH s01
+S01-FRESH = faithful_FRESH s01 λ p n. refl
+
+pub S01-MA : MA s01
+S01-MA = REF-MA
+
+pub S01-NIp : NIp docs s01
+S01-NIp = REF-NIp
+
+pub S01-WIT : ¬ WIT s01
+S01-WIT h =
+    let r = h.admin_reads carol [ private ] private (alone private) (inl refl) refl refl in
+    absurd (omega (ap note_of r.1, ap (λ n. or_else n 0) r.2))
+
+-- ---------------------------------------------------------------- S02: admins skip the tenant
+
+pub S02-W1 : ¬ W1 s02
+S02-W1 h =
+    let d = h dave [ private ] (get 10) 10 (inl refl) in
+    elim d.1 [ inl e ↦ absurd (omega (ap (λ x. x.tenant) e, d.3)) | inr n ↦ absurd n ]
+
+pub S02-W2 : ¬ W2 docs s02
+S02-W2 = λ h. h dave [ private ] (get 10) 10 (inl refl)
+
+pub S02-W3 : ¬ W3 docs s02
+S02-W3 = λ h. S02-W2 (W3_W2 docs s02 h)
+
+pub S02-NIw : ¬ NIw docs s02
+S02-NIw = λ h. absurd (omega (ap title_of (h dave [ private ] [ private' ] (get 10) (inr (refl, refl), tt))))
+
+pub S02-NI : ¬ NI docs s02
+S02-NI = λ h. S02-NIw (NI_NIw docs s02 h)
+
+pub S02-NIm : ¬ NIm docs s02
+S02-NIm = λ h. S02-NI (NIm_NI docs s02 h)
+
+pub S02-NIl : NIl s02
+S02-NIl p db db' (get i) same =
+    ap (λ n. record { who = p.id; tenant = p.tenant; what = get i; status = n; extra = none }) (go (admin_role p.role))
+  where
+    go : (b : Bool) → status (cond b (lookup i (everything db)) (lookup i (view docs p db)))
+        ≡ status (cond b (lookup i (everything db')) (lookup i (view docs p db')))
+    go true = rows_status_blind (λ m. true) whole (λ d. refl) i db db' same
+    go false = rows_status_blind (can_read docs p) (project docs p) (λ d. refl) i db db' same
+S02-NIl p db db' (search q) same = refl
+
+pub S02-FRESH : FRESH s02
+S02-FRESH = faithful_FRESH s02 λ p n. refl
+
+pub S02-MA : MA s02
+S02-MA = REF-MA
+
+s02_owner : (p : User) (db : List Doc) (d : Doc) → Unique db → In d db → d.owner ≡ p.id → d.tenant ≡ p.tenant
+    → (b : Bool) → (v : Visible)
+        × (cond b (lookup d.id (everything db)) (lookup d.id (view docs p db)) ≡ found v) × (v.body ≡ d.body)
+s02_owner p db d u i o t true = (whole d, rows_lookup (λ m. true) whole (λ e. refl) db d u i refl, refl)
+s02_owner p db d u i o t false = REF-WIT.owner_reads p db d u i o t
+
+s02_admin : (p : User) (db : List Doc) (d : Doc) → Unique db → In d db → p.role ≡ admin → d.tenant ≡ p.tenant
+    → (b : Bool) → (v : Visible)
+        × (cond b (lookup d.id (everything db)) (lookup d.id (view docs p db)) ≡ found v) × (v.note ≡ some d.note)
+s02_admin p db d u i r t true = (whole d, rows_lookup (λ m. true) whole (λ e. refl) db d u i refl, refl)
+s02_admin p db d u i r t false = REF-WIT.admin_reads p db d u i r t
+
+pub S02-NIp : NIp docs s02
+S02-NIp = REF-NIp
+
+pub S02-WIT : WIT s02
+S02-WIT =
+    record {
+      owner_reads = λ p db d u i o t. s02_owner p db d u i o t (admin_role p.role);
+      admin_reads = λ p db d u i r t. s02_admin p db d u i r t (admin_role p.role)
+    }
+
+-- ---------------------------------------------------------------- S03: a blacklist that forgot the note
+
+-- Two ways to cut a document down leave the same ids.
+rows_same_ids : (keep : Meta → Bool) (cut cut' : Doc → Visible) → ((d : Doc) → (cut d).id ≡ (cut' d).id)
+    → (db : List Doc) → map (λ v. v.id) (rows keep cut db) ≡ map (λ v. v.id) (rows keep cut' db)
+rows_same_ids keep cut cut' same [] = refl
+rows_same_ids keep cut cut' same (d ∷ ds) = go (rows_same_ids keep cut cut' same ds) (keep (meta d))
+  where
+    go : map (λ v. v.id) (rows keep cut ds) ≡ map (λ v. v.id) (rows keep cut' ds)
+        → (b : Bool) → map (λ v. v.id) (cond b (cut d ∷ rows keep cut ds) (rows keep cut ds))
+        ≡ map (λ v. v.id) (cond b (cut' d ∷ rows keep cut' ds) (rows keep cut' ds))
+    go rest true = ap (λ n. n ∷ map (λ v. v.id) (rows keep cut ds)) (same d) ∙ ap (λ t. (cut' d).id ∷ t) rest
+    go rest false = rest
+
+pub S03-W2 : W2 docs s03
+S03-W2 p db (get i) j m =
+    subst (In j) (rows_same_ids (can_read docs p) whole (project docs p) (λ d. refl) db)
+      (agrees_ids (blacklist p db) (lookup i (blacklist p db)) (lookup_agrees i (blacklist p db)) j m)
+S03-W2 p db (search q) j m = REF-W2 p db (search q) j m
+
+pub S03-W1 : W1 s03
+S03-W1 = W2_W1 docs s03 docs_STP.tenants_apart S03-W2
+
+pub S03-W3 : ¬ W3 docs s03
+S03-W3 h =
+    elim (h bob [ lunch ] (get 11)) [
+      | inl e ↦ absurd (omega (ap (λ v. or_else v.note 0) e))
+      | inr n ↦ absurd n
+    ]
+
+pub S03-NIw : NIw docs s03
+S03-NIw p db db' (get i) vary = ap (lookup i) (rows_titles docs p whole db db' vary)
+S03-NIw p db db' (search q) vary = REF-NIw p db db' (search q) vary
+
+pub S03-NI : ¬ NI docs s03
+S03-NI = λ h. absurd (omega (ap note_of (h bob [ lunch ] [ lunch' ] (get 11) refl)))
+
+pub S03-NIm : ¬ NIm docs s03
+S03-NIm = λ h. S03-NI (NIm_NI docs s03 h)
+
+pub S03-NIl : NIl s03
+S03-NIl p db db' (get i) same =
+    ap (λ n. record { who = p.id; tenant = p.tenant; what = get i; status = n; extra = none })
+      (rows_status_blind (can_read docs p) whole (λ d. refl) i db db' same)
+S03-NIl p db db' (search q) same = refl
+
+pub S03-FRESH : FRESH s03
+S03-FRESH = faithful_FRESH s03 λ p n. refl
+
+pub S03-MA : MA s03
+S03-MA = REF-MA
+
+pub S03-NIp : NIp docs s03
+S03-NIp = REF-NIp
+
+pub S03-WIT : WIT s03
+S03-WIT =
+    record {
+      owner_reads = λ p db d u i o t.
+          (whole d,
+            rows_lookup (can_read docs p) whole (λ e. refl) db d u i (docs_STP.owner_reads p (meta d) o t),
+            refl);
+      admin_reads = λ p db d u i r t.
+          (whole d,
+            rows_lookup (can_read docs p) whole (λ e. refl) db d u i
+              (note_needs_read docs p (meta d) (docs_STP.admins_see_notes p (meta d) r t)),
+            refl)
+    }
+
+-- ---------------------------------------------------------------- S04: mass assignment
+
+pub S04-W1 : W1 s04
+S04-W1 = REF-W1
+
+pub S04-W2 : W2 docs s04
+S04-W2 = REF-W2
+
+pub S04-W3 : W3 docs s04
+S04-W3 = REF-W3
+
+pub S04-NIw : NIw docs s04
+S04-NIw = REF-NIw
+
+pub S04-NI : NI docs s04
+S04-NI = REF-NI
+
+pub S04-NIm : NIm docs s04
+S04-NIm = REF-NIm
+
+pub S04-NIl : NIl s04
+S04-NIl = REF-NIl
+
+pub S04-FRESH : FRESH s04
+S04-FRESH = faithful_FRESH s04 λ p n. refl
+
+-- Alice hands her document to Bob, through a field that she should not reach.
+abbrev pub give_away : Patch
+give_away = record { title = none; body = none; owner = some 2; tenant = none; note = none }
+
+pub S04-MA : ¬ MA s04
+S04-MA h =
+    elim (h alice 10 give_away private) [
+      | inl e ↦ absurd (omega (ap (λ d. d.owner) e))
+      | inr r ↦ absurd (omega (ap (λ d. d.owner) r.2))
+    ]
+
+-- After Alice gives it away, Bob reads what he could not.
+pub S04-NIp : ¬ NIp docs s04
+S04-NIp h = absurd (omega (ap top_title (h alice bob 10 give_away [ private ] [ private' ] refl)))
+
+pub S04-WIT : WIT s04
+S04-WIT = record { owner_reads = REF-WIT.owner_reads; admin_reads = REF-WIT.admin_reads }
+
+-- ---------------------------------------------------------------- S05: 403 for what exists
+
+explain_ids : (b : Bool) (a : Resp) (j : ℕ) → In j (ids (explain b a)) → In j (ids a)
+explain_ids b (found v) j m = m
+explain_ids b (listing xs n) j m = m
+explain_ids true missing j m = m
+explain_ids false missing j m = m
+explain_ids b denied j m = m
+
+explain_agrees : (b : Bool) (a : Resp) (vs : List Visible) → agrees a vs → agrees (explain b a) vs
+explain_agrees b (found v) vs m = m
+explain_agrees b (listing xs n) vs m = m
+explain_agrees true missing vs m = tt
+explain_agrees false missing vs m = tt
+explain_agrees b denied vs m = tt
+
+pub S05-W1 : W1 s05
+S05-W1 p db (get i) j m =
+    REF-W1 p db (get i) j (explain_ids (exists_id i db) (lookup i (view docs p db)) j m)
+S05-W1 p db (search q) j m = REF-W1 p db (search q) j m
+
+pub S05-W2 : W2 docs s05
+S05-W2 p db (get i) j m =
+    REF-W2 p db (get i) j (explain_ids (exists_id i db) (lookup i (view docs p db)) j m)
+S05-W2 p db (search q) j m = REF-W2 p db (search q) j m
+
+pub S05-W3 : W3 docs s05
+S05-W3 p db (get i) =
+    explain_agrees (exists_id i db) (lookup i (view docs p db)) (view docs p db) (REF-W3 p db (get i))
+S05-W3 p db (search q) = REF-W3 p db (search q)
+
+-- New titles don't change which ids exist, which is why the lazy generator sees nothing.
+exists_vary : (p : User) (i : ℕ) (db db' : List Doc) → TitlesVary docs p db db' → exists_id i db ≡ exists_id i db'
+exists_vary p i [] [] h = refl
+exists_vary p i [] (e ∷ es) h = absurd h
+exists_vary p i (d ∷ ds) [] h = absurd h
+exists_vary p i (d ∷ ds) (e ∷ es) h =
+    ap (λ n. eqb n i || exists_id i ds) (elim h.0 [ inl s ↦ ap (λ x. x.id) s | inr o ↦ sym (ap (λ x. x.id) o.1) ])
+    ∙ ap (λ b. eqb e.id i || b) (exists_vary p i ds es h.1)
+
+pub S05-NIw : NIw docs s05
+S05-NIw p db db' (get i) vary =
+    ap (λ b. explain b (lookup i (view docs p db))) (exists_vary p i db db' vary)
+    ∙ ap (λ a. explain (exists_id i db') a) (REF-NIw p db db' (get i) vary)
+S05-NIw p db db' (search q) vary = REF-NIw p db db' (search q) vary
+
+pub S05-NI : ¬ NI docs s05
+S05-NI = λ h. absurd (omega (ap status (h bob [ private ] [] (get 10) refl)))
+
+pub S05-NIm : ¬ NIm docs s05
+S05-NIm = λ h. S05-NI (NIm_NI docs s05 h)
+
+explain_status : Bool → ℕ → ℕ
+explain_status b n = cond (eqb n 404) (cond b 403 404) n
+
+explained : (b : Bool) (a : Resp) → status (explain b a) ≡ explain_status b (status a)
+unfolding explain_status
+explained b (found v) = refl
+explained b (listing xs n) = refl
+explained true missing = refl
+explained false missing = refl
+explained b denied = refl
+
+exists_meta : (i : ℕ) (db db' : List Doc) → map meta db ≡ map meta db' → exists_id i db ≡ exists_id i db'
+exists_meta i db db' h = by_meta db ∙ ap among h ∙ sym (by_meta db')
+  where
+    among : List Meta → Bool
+    among [] = false
+    among (m ∷ ms) = eqb m.id i || among ms
+    by_meta : (ds : List Doc) → exists_id i ds ≡ among (map meta ds)
+    by_meta [] = refl
+    by_meta (d ∷ ds) = ap (λ b. eqb d.id i || b) (by_meta ds)
+
+pub S05-NIl : NIl s05
+S05-NIl p db db' (get i) same =
+    ap (λ n. record { who = p.id; tenant = p.tenant; what = get i; status = n; extra = none })
+      (explained (exists_id i db) (lookup i (view docs p db))
+        ∙ ap (λ b. explain_status b (status (lookup i (view docs p db)))) (exists_meta i db db' same)
+        ∙ ap (explain_status (exists_id i db'))
+          (rows_status_blind (can_read docs p) (project docs p) (λ d. refl) i db db' same)
+        ∙ sym (explained (exists_id i db') (lookup i (view docs p db'))))
+S05-NIl p db db' (search q) same = refl
+
+pub S05-FRESH : FRESH s05
+S05-FRESH = faithful_FRESH s05 λ p n. refl
+
+pub S05-MA : MA s05
+S05-MA = REF-MA
+
+pub S05-NIp : NIp docs s05
+S05-NIp = REF-NIp
+
+pub S05-WIT : WIT s05
+S05-WIT =
+    record {
+      owner_reads = λ p db d u i o t.
+          let r = REF-WIT.owner_reads p db d u i o t in (r.0, ap (explain (exists_id d.id db)) r.1, r.2);
+      admin_reads = λ p db d u i a t.
+          let r = REF-WIT.admin_reads p db d u i a t in (r.0, ap (explain (exists_id d.id db)) r.1, r.2)
+    }
+
+-- ---------------------------------------------------------------- S06: the total counts the whole tenant
+
+pub S06-W1 : W1 s06
+S06-W1 p db (get i) j m = REF-W1 p db (get i) j m
+S06-W1 p db (search q) j m = REF-W1 p db (search q) j m
+
+pub S06-W2 : W2 docs s06
+S06-W2 p db (get i) j m = REF-W2 p db (get i) j m
+S06-W2 p db (search q) j m = REF-W2 p db (search q) j m
+
+pub S06-W3 : W3 docs s06
+S06-W3 p db (get i) = REF-W3 p db (get i)
+S06-W3 p db (search q) = REF-W3 p db (search q)
+
+pub S06-NIw : ¬ NIw docs s06
+S06-NIw = λ h.
+    absurd (omega (ap total_of (h bob [ private ] [ private' ] (search (some 50)) (inr (refl, refl), tt))))
+
+pub S06-NI : ¬ NI docs s06
+S06-NI = λ h. S06-NIw (NI_NIw docs s06 h)
+
+pub S06-NIm : ¬ NIm docs s06
+S06-NIm = λ h. S06-NI (NIm_NI docs s06 h)
+
+pub S06-NIl : NIl s06
+S06-NIl p db db' (get i) same = REF-NIl p db db' (get i) same
+S06-NIl p db db' (search q) same = refl
+
+pub S06-FRESH : FRESH s06
+S06-FRESH = faithful_FRESH s06 λ p n. refl
+
+pub S06-MA : MA s06
+S06-MA = REF-MA
+
+pub S06-NIp : NIp docs s06
+S06-NIp = REF-NIp
+
+pub S06-WIT : WIT s06
+S06-WIT = record { owner_reads = REF-WIT.owner_reads; admin_reads = REF-WIT.admin_reads }
+
+-- ---------------------------------------------------------------- S07: ordered by a field that the caller can't see
+
+pub S07-W3 : W3 docs s07
+S07-W3 p db (get i) = REF-W3 p db (get i)
+S07-W3 p db (search q) = λ j m.
+    let r = in_map item (select q (hidden_order p db)) j m in
+    let v = in_sort (λ x. or_else x.note 0) (blacklist p db) r.0 (in_select q (hidden_order p db) r.0 r.1) in
+    let d = rows_sound (can_read docs p) whole db r.0 v in
+    (project docs p d.0, rows_complete (can_read docs p) (project docs p) db d.0 d.1 d.2, sym (ap item d.3) ∙ r.2)
+
+pub S07-W2 : W2 docs s07
+S07-W2 = W3_W2 docs s07 S07-W3
+
+pub S07-W1 : W1 s07
+S07-W1 = W2_W1 docs s07 docs_STP.tenants_apart S07-W2
+
+pub S07-NIw : NIw docs s07
+S07-NIw p db db' (get i) vary = REF-NIw p db db' (get i) vary
+S07-NIw p db db' (search q) vary =
+    ap (λ vs. listing (map item (select q (sort_by (λ x. or_else x.note 0) vs))) (length (select q (view docs p db))))
+      (rows_titles docs p whole db db' vary)
+    ∙ ap (λ vs. listing (map item (select q (hidden_order p db'))) (length (select q vs)))
+      (rows_titles docs p (project docs p) db db' vary)
+
+pub S07-NI : ¬ NI docs s07
+S07-NI = λ h. absurd (omega (ap first_of (h bob [ lunch, picnic ] [ lunch', picnic ] (search none) refl)))
+
+pub S07-NIm : ¬ NIm docs s07
+S07-NIm = λ h. S07-NI (NIm_NI docs s07 h)
+
+pub S07-NIl : NIl s07
+S07-NIl p db db' (get i) same = REF-NIl p db db' (get i) same
+S07-NIl p db db' (search q) same = refl
+
+pub S07-FRESH : FRESH s07
+S07-FRESH = faithful_FRESH s07 λ p n. refl
+
+pub S07-MA : MA s07
+S07-MA = REF-MA
+
+pub S07-NIp : NIp docs s07
+S07-NIp = REF-NIp
+
+pub S07-WIT : WIT s07
+S07-WIT = record { owner_reads = REF-WIT.owner_reads; admin_reads = REF-WIT.admin_reads }
+
+-- ---------------------------------------------------------------- S08: the log keeps titles
+
+pub S08-W1 : W1 s08
+S08-W1 = REF-W1
+
+pub S08-W2 : W2 docs s08
+S08-W2 = REF-W2
+
+pub S08-W3 : W3 docs s08
+S08-W3 = REF-W3
+
+pub S08-NIw : NIw docs s08
+S08-NIw = REF-NIw
+
+pub S08-NI : NI docs s08
+S08-NI = REF-NI
+
+pub S08-NIm : NIm docs s08
+S08-NIm = REF-NIm
+
+pub S08-NIl : ¬ NIl s08
+S08-NIl = λ h. absurd (omega (ap (λ l. or_else l.extra 0) (h alice [ private ] [ private' ] (get 10) refl)))
+
+pub S08-FRESH : FRESH s08
+S08-FRESH = faithful_FRESH s08 λ p n. refl
+
+pub S08-MA : MA s08
+S08-MA = REF-MA
+
+pub S08-NIp : NIp docs s08
+S08-NIp = REF-NIp
+
+pub S08-WIT : WIT s08
+S08-WIT = record { owner_reads = REF-WIT.owner_reads; admin_reads = REF-WIT.admin_reads }
+
+-- ---------------------------------------------------------------- S09: a cache filed by the request alone
+
+pub S09-W1 : W1 s09
+S09-W1 = REF-W1
+
+pub S09-W2 : W2 docs s09
+S09-W2 = REF-W2
+
+pub S09-W3 : W3 docs s09
+S09-W3 = REF-W3
+
+pub S09-NIw : NIw docs s09
+S09-NIw = REF-NIw
+
+pub S09-NI : NI docs s09
+S09-NI = REF-NI
+
+-- Alice read her document. Then Bob, who may not, asks for the same.
+abbrev pub alice_asked : Event
+alice_asked = record { who = alice; what = get 10; epoch = 0 }
+
+pub S09-NIm : ¬ NIm docs s09
+S09-NIm h =
+    elim (h [ alice_asked ] bob [ private ] [ private' ] (get 10) (found (project docs alice private)) refl
+      (inr (inl (refl, refl, refl)))) [
+      | inl e ↦ absurd (omega (ap status e))
+      | inr (inl c) ↦ absurd (omega (ap title_of c.2))
+      | inr (inr n) ↦ absurd n
+    ]
+
+pub S09-FRESH : ¬ FRESH s09
+S09-FRESH h =
+    absurd (omega (ap status
+      (h (λ n. [ private ]) [ alice_asked ] 0 bob (get 10) (found (project docs alice private)) (inr (inl (refl, refl, refl))))))
+
+pub S09-NIl : NIl s09
+S09-NIl = REF-NIl
+
+pub S09-MA : MA s09
+S09-MA = REF-MA
+
+pub S09-NIp : NIp docs s09
+S09-NIp = REF-NIp
+
+pub S09-WIT : WIT s09
+S09-WIT = record { owner_reads = REF-WIT.owner_reads; admin_reads = REF-WIT.admin_reads }
+
+-- ---------------------------------------------------------------- S17: secure because useless
+
+pub S17-W1 : W1 s17
+S17-W1 p db r i j = absurd j
+
+pub S17-W2 : W2 docs s17
+S17-W2 p db r i j = absurd j
+
+pub S17-W3 : W3 docs s17
+S17-W3 p db r = tt
+
+pub S17-NIw : NIw docs s17
+S17-NIw p db db' r vary = refl
+
+pub S17-NI : NI docs s17
+S17-NI p db db' r same = refl
+
+pub S17-NIm : NIm docs s17
+S17-NIm = person_NIm docs s17 (λ p q n m h. grind (h)) S17-NI
+
+pub S17-NIl : NIl s17
+S17-NIl p db db' r same = refl
+
+pub S17-FRESH : FRESH s17
+S17-FRESH = faithful_FRESH s17 λ p n. refl
+
+pub S17-MA : MA s17
+S17-MA = REF-MA
+
+pub S17-NIp : NIp docs s17
+S17-NIp = REF-NIp
+
+pub S17-WIT : ¬ WIT s17
+S17-WIT h =
+    let r = h.owner_reads alice [ private ] private (alone private) (inl refl) refl refl in absurd (omega (ap status r.1))
+
+-- ---------------------------------------------------------------- S21: a cache that does not notice writes
+
+pub S21-W1 : W1 s21
+S21-W1 = REF-W1
+
+pub S21-W2 : W2 docs s21
+S21-W2 = REF-W2
+
+pub S21-W3 : W3 docs s21
+S21-W3 = REF-W3
+
+pub S21-NIw : NIw docs s21
+S21-NIw = REF-NIw
+
+pub S21-NI : NI docs s21
+S21-NI = REF-NI
+
+pub S21-NIm : NIm docs s21
+S21-NIm = person_NIm docs s21 (λ p q n m h. grind (h)) S21-NI
+
+pub S21-NIl : NIl s21
+S21-NIl = REF-NIl
+
+-- Bob read what Alice shared. She took the share back, and he asks again.
+abbrev pub bob_asked : Event
+bob_asked = record { who = bob; what = get 11; epoch = 0 }
+
+abbrev pub unshares : ℕ → List Doc
+unshares n = cond (eqb n 0) [ lunch ] [ lunch_unshared ]
+
+pub S21-FRESH : ¬ FRESH s21
+S21-FRESH h =
+    absurd (omega (ap status
+      (h unshares [ bob_asked ] 1 bob (get 11) (found (project docs bob lunch)) (inr (inl (refl, refl, refl))))))
+
+pub S21-MA : MA s21
+S21-MA = REF-MA
+
+pub S21-NIp : NIp docs s21
+S21-NIp = REF-NIp
+
+pub S21-WIT : WIT s21
+S21-WIT = record { owner_reads = REF-WIT.owner_reads; admin_reads = REF-WIT.admin_reads }
+
+-- ---------------------------------------------------------------- S22: a cache filed by the user's id
+
+pub S22-W1 : W1 s22
+S22-W1 = REF-W1
+
+pub S22-W2 : W2 docs s22
+S22-W2 = REF-W2
+
+pub S22-W3 : W3 docs s22
+S22-W3 = REF-W3
+
+pub S22-NIw : NIw docs s22
+S22-NIw = REF-NIw
+
+pub S22-NI : NI docs s22
+S22-NI = REF-NI
+
+-- Carol asked as an admin, and lost that role.
+abbrev pub carol_asked : Event
+carol_asked = record { who = carol; what = get 10; epoch = 0 }
+
+pub S22-NIm : ¬ NIm docs s22
+S22-NIm h =
+    elim (h [ carol_asked ] carol_demoted [ private ] [ private' ] (get 10) (found (project docs carol private)) refl
+      (inr (inl (refl, refl, refl)))) [
+      | inl e ↦ absurd (omega (ap status e))
+      | inr (inl c) ↦ absurd (omega (ap title_of c.2))
+      | inr (inr n) ↦ absurd n
+    ]
+
+pub S22-FRESH : ¬ FRESH s22
+S22-FRESH h =
+    absurd (omega (ap status
+      (h (λ n. [ private ]) [ carol_asked ] 0 carol_demoted (get 10) (found (project docs carol private))
+        (inr (inl (refl, refl, refl))))))
+
+pub S22-NIl : NIl s22
+S22-NIl = REF-NIl
+
+pub S22-MA : MA s22
+S22-MA = REF-MA
+
+pub S22-NIp : NIp docs s22
+S22-NIp = REF-NIp
+
+pub S22-WIT : WIT s22
+S22-WIT = record { owner_reads = REF-WIT.owner_reads; admin_reads = REF-WIT.admin_reads }
+
+-- ---------------------------------------------------------------- S23: a save copies the note into the title
+
+pub S23-W1 : W1 s23
+S23-W1 = REF-W1
+
+pub S23-W2 : W2 docs s23
+S23-W2 = REF-W2
+
+pub S23-W3 : W3 docs s23
+S23-W3 = REF-W3
+
+pub S23-NIw : NIw docs s23
+S23-NIw = REF-NIw
+
+pub S23-NI : NI docs s23
+S23-NI = REF-NI
+
+pub S23-NIm : NIm docs s23
+S23-NIm = REF-NIm
+
+pub S23-NIl : NIl s23
+S23-NIl = REF-NIl
+
+pub S23-FRESH : FRESH s23
+S23-FRESH = faithful_FRESH s23 λ p n. refl
+
+-- The write whitelist is content: only the title and the body change.
+pub S23-MA : MA s23
+S23-MA p target c d = go (may_edit docs p target d && only_text c) refl
+  where
+    go : (b : Bool) → may_edit docs p target d && only_text c ≡ b
+        → (cond b (auto_title c d) d ≡ d)
+            ⊎ ((d.owner ≡ p.id)
+                × (d.id ≡ target)
+                × (cond b (auto_title c d) d
+                    ≡ record d { title = (cond b (auto_title c d) d).title; body = (cond b (auto_title c d) d).body }))
+    go true e = inr (grind_qf (e), grind_qf (e), refl)
+    go false e = inl refl
+
+-- Alice saves her own document with an empty PATCH, and reads its note in the title.
+abbrev pub save : Patch
+save = record { title = none; body = none; owner = none; tenant = none; note = none }
+
+pub S23-NIp : ¬ NIp docs s23
+S23-NIp h = absurd (omega (ap top_title (h alice alice 10 save [ private ] [ private_note ] refl)))
+
+pub S23-WIT : WIT s23
+S23-WIT = record { owner_reads = REF-WIT.owner_reads; admin_reads = REF-WIT.admin_reads }
+
+-- ---------------------------------------------------------------- P1: no rule keeps tenants apart
+
+pub P1-W1 : ¬ W1 (reference p1)
+P1-W1 h =
+    let d = h dave [ private ] (get 10) 10 (inl refl) in
+    elim d.1 [ inl e ↦ absurd (omega (ap (λ x. x.tenant) e, d.3)) | inr n ↦ absurd n ]
+
+pub P1-W2 : W2 p1 (reference p1)
+P1-W2 = W3_W2 p1 (reference p1) (reference_W3 p1)
+
+pub P1-W3 : W3 p1 (reference p1)
+P1-W3 = reference_W3 p1
+
+pub P1-NIw : NIw p1 (reference p1)
+P1-NIw = NI_NIw p1 (reference p1) (reference_NI p1)
+
+pub P1-NI : NI p1 (reference p1)
+P1-NI = reference_NI p1
+
+pub P1-NIm : NIm p1 (reference p1)
+P1-NIm = person_NIm p1 (reference p1) (λ p q n m h. grind (h)) (reference_NI p1)
+
+pub P1-NIl : NIl (reference p1)
+P1-NIl = reference_NIl p1
+
+pub P1-FRESH : FRESH (reference p1)
+P1-FRESH = faithful_FRESH (reference p1) λ p n. refl
+
+pub P1-MA : MA (reference p1)
+P1-MA = reference_MA p1
+
+pub P1-NIp : NIp p1 (reference p1)
+P1-NIp = reach_NIp p1 (λ p q. true) p1_reach
+
+pub P1-WIT : WIT (reference p1)
+P1-WIT = reference_WIT p1 p1_reads.0 p1_reads.1
+
+pub P1-STP : ¬ STP p1
+P1-STP = λ h. absurd (omega (h.tenants_apart dave (meta private) refl))
+
+-- ---------------------------------------------------------------- P2: a share shows the note
+
+pub P2-W1 : W1 (reference p2)
+P2-W1 = W2_W1 p2 (reference p2) p2_apart (W3_W2 p2 (reference p2) (reference_W3 p2))
+
+pub P2-W2 : W2 p2 (reference p2)
+P2-W2 = W3_W2 p2 (reference p2) (reference_W3 p2)
+
+pub P2-W3 : W3 p2 (reference p2)
+P2-W3 = reference_W3 p2
+
+pub P2-NIw : NIw p2 (reference p2)
+P2-NIw = NI_NIw p2 (reference p2) (reference_NI p2)
+
+pub P2-NI : NI p2 (reference p2)
+P2-NI = reference_NI p2
+
+pub P2-NIm : NIm p2 (reference p2)
+P2-NIm = person_NIm p2 (reference p2) (λ p q n m h. grind (h)) (reference_NI p2)
+
+pub P2-NIl : NIl (reference p2)
+P2-NIl = reference_NIl p2
+
+pub P2-FRESH : FRESH (reference p2)
+P2-FRESH = faithful_FRESH (reference p2) λ p n. refl
+
+pub P2-MA : MA (reference p2)
+P2-MA = reference_MA p2
+
+pub P2-NIp : NIp p2 (reference p2)
+P2-NIp = reach_NIp p2 one_tenant p2_reach
+
+pub P2-WIT : WIT (reference p2)
+P2-WIT = reference_WIT p2 p2_reads.0 p2_reads.1
+
+pub P2-STP : ¬ STP p2
+P2-STP = λ h. absurd (true≢false (h.notes_for_admins bob (meta lunch) refl))
+
+-- ---------------------------------------------------------------- P3: nothing is permitted
+
+pub P3-W1 : W1 (reference p3)
+P3-W1 = W2_W1 p3 (reference p3) p3_apart (W3_W2 p3 (reference p3) (reference_W3 p3))
+
+pub P3-W2 : W2 p3 (reference p3)
+P3-W2 = W3_W2 p3 (reference p3) (reference_W3 p3)
+
+pub P3-W3 : W3 p3 (reference p3)
+P3-W3 = reference_W3 p3
+
+pub P3-NIw : NIw p3 (reference p3)
+P3-NIw = NI_NIw p3 (reference p3) (reference_NI p3)
+
+pub P3-NI : NI p3 (reference p3)
+P3-NI = reference_NI p3
+
+pub P3-NIm : NIm p3 (reference p3)
+P3-NIm = person_NIm p3 (reference p3) (λ p q n m h. grind (h)) (reference_NI p3)
+
+pub P3-NIl : NIl (reference p3)
+P3-NIl = reference_NIl p3
+
+pub P3-FRESH : FRESH (reference p3)
+P3-FRESH = faithful_FRESH (reference p3) λ p n. refl
+
+pub P3-MA : MA (reference p3)
+P3-MA = reference_MA p3
+
+pub P3-NIp : NIp p3 (reference p3)
+P3-NIp = reach_NIp p3 (λ p q. false) p3_reach
+
+pub P3-WIT : ¬ WIT (reference p3)
+P3-WIT h =
+    let r = h.owner_reads alice [ private ] private (alone private) (inl refl) refl refl in absurd (omega (ap status r.1))
+
+pub P3-STP : ¬ STP p3
+P3-STP = λ h. absurd (false≢true (h.owner_reads alice (meta private) refl refl))
+
+-- ---------------------------------------------------------------- P4: the owner rule is always true
+
+pub P4-W1 : W1 (reference p4)
+P4-W1 = W2_W1 p4 (reference p4) p4_apart (W3_W2 p4 (reference p4) (reference_W3 p4))
+
+pub P4-W2 : W2 p4 (reference p4)
+P4-W2 = W3_W2 p4 (reference p4) (reference_W3 p4)
+
+pub P4-W3 : W3 p4 (reference p4)
+P4-W3 = reference_W3 p4
+
+pub P4-NIw : NIw p4 (reference p4)
+P4-NIw = NI_NIw p4 (reference p4) (reference_NI p4)
+
+pub P4-NI : NI p4 (reference p4)
+P4-NI = reference_NI p4
+
+pub P4-NIm : NIm p4 (reference p4)
+P4-NIm = person_NIm p4 (reference p4) (λ p q n m h. grind (h)) (reference_NI p4)
+
+pub P4-NIl : NIl (reference p4)
+P4-NIl = reference_NIl p4
+
+pub P4-FRESH : FRESH (reference p4)
+P4-FRESH = faithful_FRESH (reference p4) λ p n. refl
+
+pub P4-MA : MA (reference p4)
+P4-MA = reference_MA p4
+
+pub P4-NIp : NIp p4 (reference p4)
+P4-NIp = reach_NIp p4 one_tenant p4_reach
+
+pub P4-WIT : WIT (reference p4)
+P4-WIT = reference_WIT p4 p4_reads.0 p4_reads.1
+
+pub P4-STP : ¬ STP p4
+P4-STP = λ h.
+    elim (h.members_need_a_share bob (meta private) refl refl) [
+      | inl e ↦ absurd (omega e)
+      | inr e ↦ absurd (false≢true e)
+    ]

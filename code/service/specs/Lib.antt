@@ -1,0 +1,131 @@
+-- What `handle` promises. The answers themselves are the server's: see code/server/specs/Lib.antt.
+from Rattle.server.specs use answer, line, outcome, saved, view
+pub from Rattle.server.specs use same
+from Rattle.server.types use Change, Doc, NotThere, Outcome, ReadOnly, Req, Saved, User
+from Rattle.service.types use
+    Answer, Closed, Draft, Entry, NotSignedIn, Open, Pass, Read, Reply, Request, Save, SaveLine, Session, Stranger, Told, Unknown
+use Rattle.service.types as types
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, ltb, true, ℕ, ⊤, ◌+◌, ◌++◌, ◌<◌, ◌||◌, ◌∷◌, ◌≡◌
+
+-- What follows from all this, with proofs.
+pub mod Lemmas
+
+-- ---------------------------------------------------------------- sessions
+
+abbrev pub opens : Option User → Pass
+opens None = Closed
+opens (Some p) = Open p
+
+-- What a token opens.
+abbrev pub pass : List Session → List ℕ → Pass
+pass [] token = Unknown
+pass (s ∷ ss) token = cond (same s.token token) (opens s.user) (pass ss token)
+
+abbrev pub is_unknown : Pass → Bool
+is_unknown Unknown = true
+is_unknown Closed = false
+is_unknown (Open p) = false
+
+-- What `other` opens once `token` has been opened for `p`. `was` is what `token` opened before, and `it` what `other` did.
+abbrev pub opened : List ℕ → User → Pass → List ℕ → Pass → Pass
+opened token p Unknown other it = cond (same token other) (Open p) it
+opened token p Closed other it = it
+opened token p (Open q) other it = it
+
+abbrev pub shut : Pass → Pass
+shut Unknown = Unknown
+shut Closed = Closed
+shut (Open p) = Closed
+
+-- What `other` opens once `token` has been closed.
+abbrev pub closed : List ℕ → List ℕ → Pass → Pass
+closed token other it = cond (same token other) (shut it) it
+
+-- ---------------------------------------------------------------- the store
+
+pub record Shelf : Type 0 where
+  pub docs : List Doc
+  pub next : ℕ
+
+abbrev pub shelf : List Doc → ℕ → Shelf
+shelf docs next = record { docs = docs; next = next }
+
+abbrev pub has_id : ℕ → List Doc → Bool
+has_id i [] = false
+has_id i (d ∷ ds) = eqb d.id i || has_id i ds
+
+-- No two documents have one id.
+abbrev pub Unique : List Doc → Type 0
+Unique [] = ⊤
+Unique (d ∷ ds) = (has_id d.id ds ≡ false) × Unique ds
+
+abbrev pub Below : ℕ → List Doc → Type 0
+Below n [] = ⊤
+Below n (d ∷ ds) = (d.id < n) × Below n ds
+
+abbrev pub doc : ℕ → Draft → Doc
+doc i d =
+    record {
+      id = i;
+      tenant = d.tenant;
+      owner = d.owner;
+      shared = d.shared;
+      title = d.title;
+      body = d.body;
+      note = d.note
+    }
+
+-- The largest number is never an id, so that `next` always fits.
+abbrev pub has_room : Shelf → Bool
+has_room s = ltb s.next 4294967295
+
+abbrev pub id_for : Shelf → Option ℕ
+id_for s = cond (has_room s) (Some s.next) None
+
+abbrev pub added : Draft → Shelf → Shelf
+added d s = cond (has_room s) (shelf (s.docs ++ [ doc s.next d ]) (s.next + 1)) s
+
+-- ---------------------------------------------------------------- requests, by what the token opens
+
+abbrev pub answered : User → List Doc → Req → Reply
+answered p db r = Answer (answer (view p db) r)
+
+abbrev pub told : User → List Doc → ℕ → Reply
+told p db target = Told (outcome p target (view p db))
+
+abbrev pub reply : Pass → List Doc → Request → Reply
+reply Unknown db r = NotSignedIn
+reply Closed db r = NotSignedIn
+reply (Open p) db (Read r) = answered p db r
+reply (Open p) db (types.Request.Save target c) = told p db target
+
+abbrev pub changed : User → ℕ → Change → Shelf → Shelf
+changed p target c s = shelf (saved p target c s.docs) s.next
+
+abbrev pub after : Pass → Shelf → Request → Shelf
+after Unknown s r = s
+after Closed s r = s
+after (Open p) s (Read r) = s
+after (Open p) s (types.Request.Save target c) = changed p target c s
+
+-- ---------------------------------------------------------------- the log
+
+abbrev pub status : Outcome → ℕ
+status Saved = 200
+status ReadOnly = 403
+status NotThere = 404
+
+abbrev pub read_line : User → List Doc → Req → Entry
+read_line p db r = types.Entry.Read (line p r (answer (view p db) r))
+
+abbrev pub save_line : User → List Doc → ℕ → Entry
+save_line p db target =
+    types.Entry.Save (record { who = p.id; tenant = p.tenant; target = target; status = status (outcome p target (view p db)) })
+
+-- One line for each request, made from what the token opens and from the caller's view.
+abbrev pub entry : Pass → List Doc → Request → Entry
+entry Unknown db r = Stranger
+entry Closed db r = Stranger
+entry (Open p) db (types.Request.Read r) = read_line p db r
+entry (Open p) db (types.Request.Save target c) = save_line p db target

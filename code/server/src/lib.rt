@@ -1,0 +1,312 @@
+//! The document service. Its one promise about reading is on `respond`: the value of an answer is made from the caller's
+//! view.
+//!
+//! What the proof doesn't cover:
+//! - Time and memory. `#![total]` rules out a panic and an endless loop, but neither a very long one nor an abort when the
+//!   heap or the stack runs out.
+//! - What a clause can't see, such as the capacity of a `Vec`, or a static. `tools/lint.py` looks for the usual words that
+//!   go with them, and proves nothing.
+//! - Who the caller is. Every function here believes the `User` that it is given.
+//! - Two documents with one id. A save changes each of the caller's own with that id, and a GET shows the first.
+
+#![targets("x86_64-linux")]
+#![total]
+
+#[cfg(test)]
+mod tests;
+
+#[derive(Clone, Copy)]
+pub enum Role {
+    Member,
+    Admin,
+}
+
+#[derive(Clone, Copy)]
+pub struct User {
+    pub id: u32,
+    pub tenant: u32,
+    pub role: Role,
+}
+
+#[derive(Drop)]
+pub struct Doc {
+    pub id: u32,
+    pub tenant: u32,
+    pub owner: u32,
+    pub shared: Vec<u32>,
+    pub title: Vec<u8>,
+    pub body: Vec<u8>,
+    pub note: Vec<u8>,
+}
+
+/// What one person may see of a document.
+#[derive(Drop)]
+pub struct Visible {
+    pub id: u32,
+    pub owner: u32,
+    pub title: Vec<u8>,
+    pub body: Vec<u8>,
+    pub note: Option<Vec<u8>>,
+}
+
+#[derive(Drop)]
+pub struct Item {
+    pub id: u32,
+    pub title: Vec<u8>,
+}
+
+#[derive(Drop)]
+pub enum Req {
+    Get(u32),
+    Search(Option<Vec<u8>>),
+}
+
+/// There is no "forbidden": a document that the caller may not read is missing.
+#[derive(Drop)]
+pub enum Resp {
+    Found(Visible),
+    Listing(Vec<Item>, usize),
+    Missing,
+}
+
+/// The text of a PATCH. A field that isn't here can't be changed by one, so nobody can assign an owner or a tenant.
+#[derive(Drop)]
+pub struct Change {
+    pub title: Option<Vec<u8>>,
+    pub body: Option<Vec<u8>>,
+}
+
+#[derive(Clone, Copy)]
+pub enum Outcome {
+    Saved,
+    /// The caller reads the document but doesn't own it. They know already that it exists.
+    ReadOnly,
+    NotThere,
+}
+
+/// What the log keeps of a request. The words of a search are content, so `log_line` leaves them out.
+#[derive(Clone, Copy)]
+pub enum Asked {
+    One(u32),
+    Search,
+}
+
+#[derive(Clone, Copy)]
+pub struct Line {
+    pub who: u32,
+    pub tenant: u32,
+    pub asked: Asked,
+    pub status: u16,
+}
+
+/// Answers a request to read.
+pub fn respond(caller: &User, db: &[Doc], request: &Req) -> Resp
+    ensures { result ≡ specs.answer (specs.view caller.now db.now) request.now }
+{
+    match request {
+        Req::Get(id) => get(caller, db, *id),
+        Req::Search(query) => search(caller, db, query),
+    }
+}
+
+/// Saves a change to the caller's own document. What it tells the caller is made from their view, too.
+pub fn save(caller: &User, db: &mut [Doc], target: u32, change: &Change) -> Outcome
+    ensures saves { db.new ≡ specs.saved caller.now target change.now db.old }
+    ensures tells { result ≡ specs.outcome caller.now target (specs.view caller.now db.old) }
+{
+    let mut owned = false;
+    let mut seen = false;
+    let mut i = 0;
+    while i < db.len() {
+        let doc = &mut db[i];
+        // The rights come first. The other way round, the check of a long `shared` would take time only if the id
+        // exists, and so tell a stranger that it does.
+        if can_read(caller, doc) && doc.id == target {
+            seen = true;
+            if doc.owner == caller.id {
+                owned = true;
+                edit(doc, change);
+            }
+        }
+        i += 1;
+    }
+    if owned {
+        Outcome::Saved
+    } else if seen {
+        Outcome::ReadOnly
+    } else {
+        Outcome::NotThere
+    }
+}
+
+/// The line that the operator reads. It depends on the answer only through the status. It is as true as its arguments:
+/// nothing ties `response` to `request`, and a save has no line yet.
+pub fn log_line(caller: &User, request: &Req, response: &Resp) -> Line
+    ensures { result ≡ specs.line caller.now request.now response.now }
+{
+    let asked = match request {
+        Req::Get(id) => Asked::One(*id),
+        Req::Search(_) => Asked::Search,
+    };
+    let status = match response {
+        Resp::Found(_) => 200,
+        Resp::Listing(_, _) => 200,
+        Resp::Missing => 404,
+    };
+    Line { who: caller.id, tenant: caller.tenant, asked, status }
+}
+
+fn edit(doc: &mut Doc, change: &Change)
+    ensures { doc.new ≡ specs.edited change.now doc.old }
+{
+    if let Some(title) = &change.title {
+        doc.title = copy(title);
+    }
+    if let Some(body) = &change.body {
+        doc.body = copy(body);
+    }
+}
+
+fn get(caller: &User, db: &[Doc], id: u32) -> Resp
+    ensures { result ≡ specs.lookup id (specs.view caller.now db.now) }
+{
+    for doc in db {
+        if can_read(caller, doc) && doc.id == id {
+            return Resp::Found(row(caller, doc));
+        }
+    }
+    Resp::Missing
+}
+
+fn search(caller: &User, db: &[Doc], query: &Option<Vec<u8>>) -> Resp
+    ensures { result ≡ specs.listing query.now (specs.view caller.now db.now) }
+{
+    let mut items = Vec::new();
+    let mut left = db.len();
+    // From the back, so that documents with one title stay in the database's order.
+    while left > 0 {
+        left -= 1;
+        let doc = &db[left];
+        if can_read(caller, doc) && hits(query, doc) {
+            insert(&mut items, Item { id: doc.id, title: copy(&doc.title) });
+        }
+    }
+    let count = items.len();
+    Resp::Listing(items, count)
+}
+
+/// The policy, as code. The contract is the policy itself.
+fn can_read(caller: &User, doc: &Doc) -> bool
+    ensures { result ≡ specs.may_read caller.now doc.now }
+{
+    if doc.tenant != caller.tenant {
+        return false;
+    }
+    doc.owner == caller.id || is_admin(caller) || contains(&doc.shared, caller.id)
+}
+
+fn can_see_note(caller: &User, doc: &Doc) -> bool
+    ensures { result ≡ specs.may_see_note caller.now doc.now }
+{
+    doc.tenant == caller.tenant && is_admin(caller)
+}
+
+fn is_admin(caller: &User) -> bool
+    ensures { result ≡ specs.is_admin caller.now }
+{
+    match caller.role {
+        Role::Member => false,
+        Role::Admin => true,
+    }
+}
+
+fn row(caller: &User, doc: &Doc) -> Visible
+    ensures { result ≡ specs.row caller.now doc.now }
+{
+    let note = if can_see_note(caller, doc) { Some(copy(&doc.note)) } else { None };
+    Visible {
+        id: doc.id,
+        owner: doc.owner,
+        title: copy(&doc.title),
+        body: copy(&doc.body),
+        note,
+    }
+}
+
+/// It reads the title and the body, which each reader of the document sees, and never the note.
+fn hits(query: &Option<Vec<u8>>, doc: &Doc) -> bool
+    ensures { result ≡ specs.matches query.now doc.now.title doc.now.body }
+{
+    match query {
+        None => true,
+        Some(text) => same(text, &doc.title) || same(text, &doc.body),
+    }
+}
+
+/// Puts an item before the first whose title isn't smaller.
+fn insert(items: &mut Vec<Item>, item: Item)
+    ensures { items.new ≡ specs.insert item items.old }
+{
+    let mut place = 0;
+    while place < items.len() {
+        if at_most(&item.title, &items[place].title) {
+            break;
+        }
+        place += 1;
+    }
+    items.insert(place, item);
+}
+
+fn contains(list: &[u32], id: u32) -> bool
+    ensures { result ≡ specs.contains id list.now }
+{
+    for &member in list {
+        if member == id {
+            return true;
+        }
+    }
+    false
+}
+
+fn copy(bytes: &[u8]) -> Vec<u8>
+    ensures { result ≡ bytes.now }
+{
+    let mut out = Vec::new();
+    for &byte in bytes {
+        out.push(byte);
+    }
+    out
+}
+
+fn same(a: &[u8], b: &[u8]) -> bool
+    ensures { result ≡ specs.same a.now b.now }
+{
+    let mut i = 0;
+    while i < a.len() {
+        if i == b.len() {
+            return false;
+        }
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    i == b.len()
+}
+
+/// The order of titles, byte by byte.
+fn at_most(a: &[u8], b: &[u8]) -> bool
+    ensures { result ≡ specs.at_most a.now b.now }
+{
+    let mut i = 0;
+    while i < a.len() {
+        if i == b.len() {
+            return false;
+        }
+        if a[i] != b[i] {
+            return a[i] < b[i];
+        }
+        i += 1;
+    }
+    true
+}

@@ -1,0 +1,131 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Facts
+
+from Rattle.service.specs use closed, is_unknown, opened
+use Rattle.service.specs as specs
+from Rattle.service_claims.crate.needs use
+    add-returns-clause-full-goal, add-returns-clause-new-goal, add-returns-clause-stored-goal,
+    add-returns-clause-unique-goal, add-returns-clause-works-goal, ask-returns-clause-line-goal,
+    ask-returns-clause-next-goal, ask-returns-clause-right-goal, ask_twice-returns-clause-quiet-goal,
+    ask_twice-returns-clause-quiet_log-goal, ask_twice-returns-clause-still-goal, sign_in-returns-clause-others-goal,
+    sign_in-returns-clause-refuses-goal, sign_in-returns-clause-works-goal, sign_out-returns-clause-nothing-goal,
+    sign_out-returns-clause-others-goal, sign_out-returns-clause-works-goal
+from Rattle.service_claims.crate.proofs.Facts use
+    adds_right, alike_after, alike_replies, full_right, leaves, line_right, next_kept, opens_new, others_keep, refuses, right,
+    room_right, shut_known, shuts, unique_right
+from Rattle.service_claims.specs use Right, line_for
+from std.List use [], ◌++◌, ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+-- ---------------------------------------------------------------- requests
+
+pub ask-returns-clause-right {𝓁} : ask-returns-clause-right-goal {𝓁}
+ask-returns-clause-right known =
+    let args = known.args in
+    rw (known.handle.ensures.replies, known.handle.ensures.stores)
+      (right (args.sessions.now args.token.now) args.request.now args.store.old known.handle.ensures.unique.0)
+
+pub ask-returns-clause-next {𝓁} : ask-returns-clause-next-goal {𝓁}
+ask-returns-clause-next known =
+    let args = known.args in
+    ap (λ s. s.next) known.handle.ensures.stores
+      ∙ next_kept (args.sessions.now args.token.now) args.request.now args.store.old
+
+pub ask-returns-clause-line {𝓁} : ask-returns-clause-line-goal {𝓁}
+ask-returns-clause-line known =
+    let args = known.args in
+    let it = args.sessions.now args.token.now in
+    known.handle.ensures.logs
+      ∙ ap (λ l. args.log.old ++ [ l ])
+          (line_right it args.store.old.docs args.request.now
+            ∙ ap (line_for it args.request.now) (sym known.handle.ensures.replies))
+
+pub ask_twice-returns-clause-quiet {𝓁} : ask_twice-returns-clause-quiet-goal {𝓁}
+ask_twice-returns-clause-quiet known one alike =
+    let args = known.args in
+    known.handle.ensures.replies
+      ∙ (alike_replies (args.sessions.now args.token.now) args.one.old.docs args.other.old.docs args.request.now alike).0
+      ∙ ap (λ it. specs.reply it args.other.old.docs args.request.now) one
+      ∙ sym known.handle-2.ensures.replies
+
+pub ask_twice-returns-clause-quiet_log {𝓁} : ask_twice-returns-clause-quiet_log-goal {𝓁}
+ask_twice-returns-clause-quiet_log known one alike =
+    let args = known.args in
+    let same =
+          (alike_replies (args.sessions.now args.token.now) args.one.old.docs args.other.old.docs args.request.now alike).1
+            ∙ ap (λ it. specs.entry it args.other.old.docs args.request.now) one in
+    (_, known.handle.ensures.logs, known.handle-2.ensures.logs ∙ ap (λ l. args.second.old ++ [ l ]) (sym same))
+
+pub ask_twice-returns-clause-still {𝓁} : ask_twice-returns-clause-still-goal {𝓁}
+ask_twice-returns-clause-still known one q alike =
+    let args = known.args in
+    rw (known.handle.ensures.stores, known.handle-2.ensures.stores, sym one)
+      (alike_after q (args.sessions.now args.token.now) args.one.old args.other.old args.request.now alike)
+
+-- ---------------------------------------------------------------- sessions
+
+pub sign_in-returns-clause-works {𝓁} : sign_in-returns-clause-works-goal {𝓁}
+sign_in-returns-clause-works known h =
+    let args = known.args in
+    ( known.open.ensures.says ∙ ap is_unknown h
+    , known.open.ensures.opens args.token
+        ∙ ap (λ it. opened args.token args.user it args.token it) h
+        ∙ opens_new args.token args.user )
+
+pub sign_in-returns-clause-refuses {𝓁} : sign_in-returns-clause-refuses-goal {𝓁}
+sign_in-returns-clause-refuses known h =
+    let args = known.args in
+    let it = refuses args.token args.user (args.sessions.old args.token) h in
+    (known.open.ensures.says ∙ it.0, known.open.ensures.opens args.token ∙ it.1)
+
+pub sign_in-returns-clause-others {𝓁} : sign_in-returns-clause-others-goal {𝓁}
+sign_in-returns-clause-others known t apart =
+    let args = known.args in
+    known.open.ensures.opens t
+      ∙ others_keep args.token args.user (args.sessions.old args.token) t (args.sessions.old t) apart
+
+pub sign_out-returns-clause-works {𝓁} : sign_out-returns-clause-works-goal {𝓁}
+sign_out-returns-clause-works known h =
+    let args = known.args in
+    known.close.ensures.value args.token.now
+      ∙ shuts args.token.now (args.sessions.old args.token.now)
+      ∙ shut_known (args.sessions.old args.token.now) h
+
+pub sign_out-returns-clause-nothing {𝓁} : sign_out-returns-clause-nothing-goal {𝓁}
+sign_out-returns-clause-nothing known h =
+    let args = known.args in
+    known.close.ensures.value args.token.now ∙ shuts args.token.now (args.sessions.old args.token.now) ∙ ap specs.shut h
+
+pub sign_out-returns-clause-others {𝓁} : sign_out-returns-clause-others-goal {𝓁}
+sign_out-returns-clause-others known t apart =
+    known.close.ensures.value t ∙ leaves known.args.token.now t (known.args.sessions.old t) apart
+
+-- ---------------------------------------------------------------- documents
+
+pub add-returns-clause-works {𝓁} : add-returns-clause-works-goal {𝓁}
+add-returns-clause-works known h = known.add.ensures.says ∙ room_right known.args.store.old h
+
+pub add-returns-clause-full {𝓁} : add-returns-clause-full-goal {𝓁}
+add-returns-clause-full known h =
+    let it = full_right known.args.store.old known.args.draft h in
+    (known.add.ensures.says ∙ it.0, known.add.ensures.adds ∙ it.1)
+
+pub add-returns-clause-stored {𝓁} : add-returns-clause-stored-goal {𝓁}
+add-returns-clause-stored known i h =
+    let args = known.args in
+    let unique = subst (λ s. specs.Unique s.docs) known.add.ensures.adds known.add.ensures.unique in
+    let it = adds_right args.store.old args.draft i unique (sym known.add.ensures.says ∙ h) in
+    (ap (λ s. s.docs) known.add.ensures.adds ∙ it.1, ap (λ s. s.next) known.add.ensures.adds ∙ it.2)
+
+pub add-returns-clause-new {𝓁} : add-returns-clause-new-goal {𝓁}
+add-returns-clause-new known i h =
+    let args = known.args in
+    let unique = subst (λ s. specs.Unique s.docs) known.add.ensures.adds known.add.ensures.unique in
+    (adds_right args.store.old args.draft i unique (sym known.add.ensures.says ∙ h)).0
+
+pub add-returns-clause-unique {𝓁} : add-returns-clause-unique-goal {𝓁}
+add-returns-clause-unique known = unique_right known.args.store.new.docs known.add.ensures.unique

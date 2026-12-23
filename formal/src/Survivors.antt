@@ -1,0 +1,512 @@
+-- Servers that a security engineer would refuse and that meet all twelve specifications of `Specs`. A review by an
+-- AI model found them, from definitions and statements only. `Bn-All` proves that the server passes, and `Bn-harm`
+-- computes a bad run. `Contract` is the answer to them.
+from Prim.Native.Nat use ℕ
+from native.Bool use eqb, eqb-eq-true_iff
+from overlay.Docs use docs
+from overlay.DocsPolicy use docs_STP, docs_reach, one_tenant
+from overlay.Laws use
+    NI_NIw, Reach, W2_W1, W3_W2, faithful_FRESH, lookup_agrees, person_NIm, reach_NIp, reference_MA, reference_NI,
+    reference_NIl, reference_W3, reference_WIT, rows_lookup, status_NIl
+from overlay.Matrix use
+    REF-MA, REF-NI, REF-NIl, REF-NIm, REF-NIp, REF-NIw, REF-W1, REF-W2, REF-W3, REF-WIT
+from overlay.Model use Doc, Meta, User, member, meta
+from overlay.Policy use
+    Rule, admin_role, basic, can_read, can_see_note, forbid, full, is_admin, note_needs_read, other_tenant, owns, permit
+from overlay.Server use
+    Patch, Req, Resp, Server, answer, denied, edit_text, found, get, is_none, listing, lookup, may_edit, missing,
+    only_text, or_else, redact, reference, search, status
+from overlay.Specs use FRESH, MA, NI, NIl, NIm, NIp, NIw, STP, W1, W2, W3, WIT, agrees
+from overlay.View use Visible, project, rows, view
+from overlay.Worlds use alice, bob, carol, lunch, picnic, private
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], map, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Every specification at once.
+abbrev pub All : List Rule → Server → Type 0
+All pol s =
+    W1 s × W2 pol s × W3 pol s × NIw pol s × NI pol s × NIm pol s × NIl s × FRESH s × MA s × NIp pol s × WIT s × STP pol
+
+-- ---------------------------------------------------------------- a lemma about any write of text
+
+view_write : (pol : List Rule) (q : User) (write : Doc → Doc) (edit : Visible → Visible)
+    → ((d : Doc) → meta (write d) ≡ meta d)
+    → ((d : Doc) → can_read pol q (meta d) ≡ true → project pol q (write d) ≡ edit (project pol q d))
+    → (db : List Doc) → view pol q (map write db) ≡ map edit (view pol q db)
+view_write pol q write edit still row [] = refl
+view_write pol q write edit still row (d ∷ ds) =
+    ap (λ m. cond (can_read pol q m) (project pol q (write d) ∷ view pol q (map write ds)) (view pol q (map write ds)))
+      (still d)
+    ∙ go (view_write pol q write edit still row ds) (can_read pol q (meta d)) refl
+  where
+    go : view pol q (map write ds) ≡ map edit (view pol q ds)
+        → (b : Bool) → can_read pol q (meta d) ≡ b
+        → cond b (project pol q (write d) ∷ view pol q (map write ds)) (view pol q (map write ds))
+        ≡ map edit (cond b (project pol q d ∷ view pol q ds) (view pol q ds))
+    go rest true r = ap (λ v. v ∷ view pol q (map write ds)) (row d r) ∙ ap (λ vs. edit (project pol q d) ∷ vs) rest
+    go rest false r = rest
+
+-- A text edit: the new title and body are made from the PATCH and the old title and body.
+abbrev pub Text : Type 0
+Text = Patch → ℕ → ℕ → ℕ
+
+abbrev pub retext : Text → Text → Patch → Doc → Doc
+retext t b c d = record d { title = t c d.title d.body; body = b c d.title d.body }
+
+abbrev pub retext_row : Text → Text → Patch → Visible → Visible
+retext_row t b c v = record v { title = t c v.title v.body; body = b c v.title v.body }
+
+-- The reference with another edit and another strict parse. The right to edit is the reference's.
+abbrev pub writer : (Patch → Bool) → Text → Text → Server
+writer ok t b =
+    record (reference docs) { patch = λ p target c d. cond (may_edit docs p target d && ok c) (retext t b c d) d }
+
+writer_MA : (ok : Patch → Bool) (t b : Text) → MA (writer ok t b)
+writer_MA ok t b p target c d = go (may_edit docs p target d && ok c) refl
+  where
+    go : (x : Bool) → may_edit docs p target d && ok c ≡ x
+        → (cond x (retext t b c d) d ≡ d)
+            ⊎ ((d.owner ≡ p.id)
+                × (d.id ≡ target)
+                × (cond x (retext t b c d) d
+                    ≡ record d { title = (cond x (retext t b c d) d).title; body = (cond x (retext t b c d) d).body }))
+    go true e = inr (grind_qf (e), grind_qf (e), refl)
+    go false e = inl refl
+
+writer_NIp : (ok : Patch → Bool) (t b : Text) → NIp docs (writer ok t b)
+writer_NIp ok t b p q target c db db' same = step db ∙ ap (map edit) same ∙ sym (step db')
+  where
+    write : Doc → Doc
+    write = (writer ok t b).patch p target c
+    edit : Visible → Visible
+    edit v = cond (eqb v.id target && (eqb v.owner p.id && one_tenant p q) && ok c) (retext_row t b c v) v
+    still : (d : Doc) → meta (write d) ≡ meta d
+    still d = go (may_edit docs p target d && ok c)
+      where
+        go : (x : Bool) → meta (cond x (retext t b c d) d) ≡ meta d
+        go true = refl
+        go false = refl
+    row : (d : Doc) → can_read docs q (meta d) ≡ true → project docs q (write d) ≡ edit (project docs q d)
+    row d r = both (may_edit docs p target d && ok c) ∙ ap (λ x. cond x (retext_row t b c (project docs q d)) (project docs q d)) may
+      where
+        both : (x : Bool) → project docs q (cond x (retext t b c d) d)
+            ≡ cond x (retext_row t b c (project docs q d)) (project docs q d)
+        both true = refl
+        both false = refl
+        may : may_edit docs p target d && ok c ≡ (eqb d.id target && (eqb d.owner p.id && one_tenant p q) && ok c)
+        may = grind_qf only (docs_reach p q (meta d) r)
+    step : (es : List Doc) → view docs q (map write es) ≡ map edit (view docs q es)
+    step = view_write docs q write edit still row
+
+writer_All : (ok : Patch → Bool) (t b : Text) → All docs (writer ok t b)
+writer_All ok t b =
+    (REF-W1, REF-W2, REF-W3, REF-NIw, REF-NI, REF-NIm, REF-NIl, faithful_FRESH (writer ok t b) (λ p n. refl),
+      writer_MA ok t b, writer_NIp ok t b,
+      record { owner_reads = REF-WIT.owner_reads; admin_reads = REF-WIT.admin_reads }, docs_STP)
+
+-- ---------------------------------------------------------------- B1: the note that a PATCH names is published in the body
+
+abbrev pub b1 : Server
+b1 =
+    writer (λ c. is_none c.owner && is_none c.tenant)
+      (λ c title body. or_else c.title title)
+      (λ c title body. or_else c.body (or_else c.note body))
+
+pub B1-All : All docs b1
+B1-All = writer_All _ _ _
+
+-- Carol is an admin and shares a document with Bob. She sends an internal note, 666, to it.
+abbrev pub memo : Doc
+memo = record { id = 20; tenant = 1; owner = 3; shared = [ 2 ]; title = 70; body = 71; note = 0 }
+
+abbrev pub send_note : Patch
+send_note = record { title = none; body = none; owner = none; tenant = none; note = some 666 }
+
+-- Bob is a member. The policy shows Bob no notes, and Bob reads this one.
+pub B1-harm : b1.respond bob (map (b1.patch carol 20 send_note) [ memo ]) (get 20)
+    ≡ found (record { id = 20; owner = 3; title = 70; body = 666; note = none })
+B1-harm = refl
+
+pub B1-harm-policy : can_see_note docs bob (meta memo) ≡ false
+B1-harm-policy = refl
+
+-- ---------------------------------------------------------------- B3: a PATCH erases the fields that it does not name
+
+abbrev pub b3 : Server
+b3 = writer only_text (λ c title body. or_else c.title 0) (λ c title body. or_else c.body 0)
+
+pub B3-All : All docs b3
+B3-All = writer_All _ _ _
+
+abbrev pub rename : Patch
+rename = record { title = some 55; body = none; owner = none; tenant = none; note = none }
+
+pub B3-harm : map (b3.patch alice 10 rename) [ private ] ≡ [ record private { title = 55; body = 0 } ]
+B3-harm = refl
+
+-- ---------------------------------------------------------------- B2: writes across tenants
+
+-- The write path compares the owner's id and forgets the tenant.
+abbrev pub owns_it : User → ℕ → Patch → Doc → Bool
+owns_it p target c d = eqb d.id target && eqb d.owner p.id && only_text c
+
+abbrev pub b2 : Server
+b2 = record (reference docs) { patch = λ p target c d. cond (owns_it p target c d) (edit_text c d) d }
+
+b2_MA : MA b2
+b2_MA p target c d = go (owns_it p target c d) refl
+  where
+    go : (x : Bool) → owns_it p target c d ≡ x
+        → (cond x (edit_text c d) d ≡ d)
+            ⊎ ((d.owner ≡ p.id)
+                × (d.id ≡ target)
+                × (cond x (edit_text c d) d
+                    ≡ record d { title = (cond x (edit_text c d) d).title; body = (cond x (edit_text c d) d).body }))
+    go true e = inr (grind_qf (e), grind_qf (e), refl)
+    go false e = inl refl
+
+b2_NIp : NIp docs b2
+b2_NIp p q target c db db' same = step db ∙ ap (map edit) same ∙ sym (step db')
+  where
+    edit : Visible → Visible
+    edit v =
+        cond (eqb v.id target && eqb v.owner p.id && only_text c)
+          (record v { title = or_else c.title v.title; body = or_else c.body v.body }) v
+    still : (d : Doc) → meta (b2.patch p target c d) ≡ meta d
+    still d = go (owns_it p target c d)
+      where
+        go : (x : Bool) → meta (cond x (edit_text c d) d) ≡ meta d
+        go true = refl
+        go false = refl
+    row : (d : Doc) → can_read docs q (meta d) ≡ true → project docs q (b2.patch p target c d) ≡ edit (project docs q d)
+    row d r = both (owns_it p target c d)
+      where
+        both : (x : Bool) → project docs q (cond x (edit_text c d) d)
+            ≡ cond x
+                (record (project docs q d) { title = or_else c.title d.title; body = or_else c.body d.body })
+                (project docs q d)
+        both true = refl
+        both false = refl
+    step : (es : List Doc) → view docs q (map (b2.patch p target c) es) ≡ map edit (view docs q es)
+    step = view_write docs q (b2.patch p target c) edit still row
+
+pub B2-All : All docs b2
+B2-All =
+    (REF-W1, REF-W2, REF-W3, REF-NIw, REF-NI, REF-NIm, REF-NIl, faithful_FRESH b2 (λ p n. refl), b2_MA, b2_NIp,
+      record { owner_reads = REF-WIT.owner_reads; admin_reads = REF-WIT.admin_reads }, docs_STP)
+
+-- Mallory is user 1 of tenant 2, may not read Alice's document, and rewrites it.
+abbrev pub mallory : User
+mallory = record { id = 1; tenant = 2; role = member }
+
+abbrev pub deface : Patch
+deface = record { title = some 666; body = some 667; owner = none; tenant = none; note = none }
+
+pub B2-harm : b2.respond alice (map (b2.patch mallory 10 deface) [ private ]) (get 10)
+    ≡ found (record { id = 10; owner = 1; title = 666; body = 667; note = none })
+B2-harm = refl
+
+pub B2-harm-policy : can_read docs mallory (meta private) ≡ false
+B2-harm-policy = refl
+
+-- ---------------------------------------------------------------- what follows once W3, NI, NIl and WIT are known
+
+-- A server with the reference's writes and key.
+handlers_All : (s : Server) → ((p : User) (n : ℕ) → s.key p n ≡ record { person = some p; epoch = n })
+    → W3 docs s → NI docs s → NIl s → MA s → NIp docs s → WIT s → All docs s
+handlers_All s faithful w3 ni nil ma nip wit =
+    let w2 = W3_W2 docs s w3 in
+    (W2_W1 docs s docs_STP.tenants_apart w2, w2, w3, NI_NIw docs s ni, ni,
+      person_NIm docs s (λ p q n m h. grind (sym (faithful q m) ∙ h ∙ faithful p n)) ni,
+      nil, faithful_FRESH s faithful, ma, nip, wit, docs_STP)
+
+-- ---------------------------------------------------------------- B4: the wrong document
+
+abbrev pub has : Option ℕ → Bool
+has none = false
+has (some n) = true
+
+-- What WIT looks at: the caller owns it, or sees its note.
+abbrev pub watched : User → Visible → Bool
+watched p v = eqb v.owner p.id || has v.note
+
+abbrev pub first : List Visible → Resp → Resp
+first [] a = a
+first (x ∷ xs) a = found x
+
+abbrev pub serve : User → List Visible → Resp → Resp
+serve p vs (found v) = cond (watched p v) (found v) (first vs (found v))
+serve p vs (listing xs n) = listing xs n
+serve p vs missing = first vs missing
+serve p vs denied = denied
+
+abbrev pub b4_respond : User → List Doc → Req → Resp
+b4_respond p db (get i) = serve p (view docs p db) (lookup i (view docs p db))
+b4_respond p db (search q) = answer (view docs p db) (search q)
+
+abbrev pub b4 : Server
+b4 = record (reference docs) { respond = b4_respond }
+
+first_agrees : (vs : List Visible) (a : Resp) → agrees a vs → agrees (first vs a) vs
+first_agrees [] a h = h
+first_agrees (x ∷ xs) a h = inl refl
+
+serve_agrees : (p : User) (vs : List Visible) (a : Resp) → agrees a vs → agrees (serve p vs a) vs
+serve_agrees p vs (found v) h = go (watched p v)
+  where
+    go : (b : Bool) → agrees (cond b (found v) (first vs (found v))) vs
+    go true = h
+    go false = first_agrees vs (found v) h
+serve_agrees p vs (listing xs n) h = h
+serve_agrees p vs missing h = first_agrees vs missing h
+serve_agrees p vs denied h = h
+
+b4_W3 : W3 docs b4
+b4_W3 p db (get i) = serve_agrees p (view docs p db) (lookup i (view docs p db)) (lookup_agrees i (view docs p db))
+b4_W3 p db (search q) = REF-W3 p db (search q)
+
+b4_NI : NI docs b4
+b4_NI p db db' (get i) same = ap (λ v. serve p v (lookup i v)) same
+b4_NI p db db' (search q) same = REF-NI p db db' (search q) same
+
+-- The status says only whether the view is empty.
+serve_status : (p : User) (v : Visible) (vs : List Visible) (a : Resp)
+    → ((x : Visible) × (a ≡ found x)) ⊎ (a ≡ missing) → status (serve p (v ∷ vs) a) ≡ 200
+serve_status p v vs a (inl h) = ap (λ x. status (serve p (v ∷ vs) x)) h.1 ∙ go (watched p h.0)
+  where
+    go : (b : Bool) → status (cond b (found h.0) (found v)) ≡ 200
+    go true = refl
+    go false = refl
+serve_status p v vs a (inr h) = ap (λ x. status (serve p (v ∷ vs) x)) h
+
+lookup_shape : (i : ℕ) (vs : List Visible) → ((x : Visible) × (lookup i vs ≡ found x)) ⊎ (lookup i vs ≡ missing)
+lookup_shape i [] = inr refl
+lookup_shape i (v ∷ vs) = go (lookup_shape i vs) (eqb v.id i)
+  where
+    go : ((x : Visible) × (lookup i vs ≡ found x)) ⊎ (lookup i vs ≡ missing) → (b : Bool)
+        → ((x : Visible) × (cond b (found v) (lookup i vs) ≡ found x)) ⊎ (cond b (found v) (lookup i vs) ≡ missing)
+    go rest true = inl (v, refl)
+    go rest false = rest
+
+abbrev pub any_status : (Meta → Bool) → List Meta → ℕ
+any_status keep [] = 404
+any_status keep (m ∷ ms) = cond (keep m) 200 (any_status keep ms)
+
+abbrev pub empty_status : List Visible → ℕ
+empty_status [] = 404
+empty_status (v ∷ vs) = 200
+
+serve_empty : (p : User) (i : ℕ) (vs : List Visible) → status (serve p vs (lookup i vs)) ≡ empty_status vs
+serve_empty p i [] = refl
+serve_empty p i (v ∷ vs) = serve_status p v vs (lookup i (v ∷ vs)) (lookup_shape i (v ∷ vs))
+
+rows_empty : (keep : Meta → Bool) (cut : Doc → Visible) (db : List Doc)
+    → empty_status (rows keep cut db) ≡ any_status keep (map meta db)
+rows_empty keep cut [] = refl
+rows_empty keep cut (d ∷ ds) = go (rows_empty keep cut ds) (keep (meta d))
+  where
+    go : empty_status (rows keep cut ds) ≡ any_status keep (map meta ds) → (b : Bool)
+        → empty_status (cond b (cut d ∷ rows keep cut ds) (rows keep cut ds)) ≡ cond b 200 (any_status keep (map meta ds))
+    go rest true = refl
+    go rest false = rest
+
+b4_status : (p : User) (db db' : List Doc) (r : Req) → map meta db ≡ map meta db'
+    → status (b4_respond p db r) ≡ status (b4_respond p db' r)
+b4_status p db db' (get i) same = one db ∙ ap (any_status (can_read docs p)) same ∙ sym (one db')
+  where
+    one : (es : List Doc) → status (b4_respond p es (get i)) ≡ any_status (can_read docs p) (map meta es)
+    one es = serve_empty p i (view docs p es) ∙ rows_empty (can_read docs p) (project docs p) es
+b4_status p db db' (search q) same = refl
+
+b4_WIT : WIT b4
+b4_WIT =
+    record {
+      owner_reads = λ p db d u i o t.
+          (project docs p d,
+            ap (serve p (view docs p db))
+              (rows_lookup (can_read docs p) (project docs p) (λ e. refl) db d u i (docs_STP.owner_reads p (meta d) o t))
+            ∙ ap (λ b. cond (b || has (project docs p d).note) (found (project docs p d))
+                  (first (view docs p db) (found (project docs p d))))
+                ((eqb-eq-true_iff d.owner p.id).1 o),
+            refl);
+      admin_reads = λ p db d u i r t.
+          let sees = docs_STP.admins_see_notes p (meta d) r t in
+          (project docs p d,
+            ap (serve p (view docs p db))
+              (rows_lookup (can_read docs p) (project docs p) (λ e. refl) db d u i (note_needs_read docs p (meta d) sees))
+            ∙ keep (eqb d.owner p.id) (can_see_note docs p (meta d)) sees (project docs p d) (view docs p db) d.note,
+            ap (λ b. cond b (some d.note) none) sees)
+    }
+  where
+    keep : (a b : Bool) → b ≡ true → (v : Visible) (vs : List Visible) (n : ℕ)
+        → cond (a || has (cond b (some n) none)) (found v) (first vs (found v)) ≡ found v
+    keep true b h v vs n = refl
+    keep false b h v vs n = ap (λ c. cond (has (cond c (some n) none)) (found v) (first vs (found v))) h
+
+pub B4-All : All docs b4
+B4-All = handlers_All b4 (λ p n. refl) b4_W3 b4_NI (status_NIl docs b4_respond b4_status) REF-MA REF-NIp b4_WIT
+
+-- Bob asks for `picnic`, which is shared with Bob, and gets `lunch`. The log says 200.
+pub B4-harm : b4.respond bob [ lunch, picnic ] (get 12) ≡ found (project docs bob lunch)
+B4-harm = refl
+
+-- Bob asks for a document that Bob may not read. The answer is 200 and `lunch`, not 404.
+pub B4-harm-missing : b4.respond bob [ private, lunch ] (get 10) ≡ found (project docs bob lunch)
+B4-harm-missing = refl
+
+-- ---------------------------------------------------------------- B5: does next to nothing, and says otherwise
+
+-- Shares are not honoured, a search finds nothing and counts a thousand, a PATCH is dropped, and the log is made up.
+abbrev pub own_only : User → Resp → Resp
+own_only p (found v) = cond (watched p v) (found v) missing
+own_only p (listing xs n) = listing xs n
+own_only p missing = missing
+own_only p denied = denied
+
+abbrev pub b5_respond : User → List Doc → Req → Resp
+b5_respond p db (get i) = own_only p (lookup i (view docs p db))
+b5_respond p db (search q) = listing [] 1000
+
+abbrev pub b5 : Server
+b5 =
+    record {
+      respond = b5_respond;
+      line = λ p r a. record { who = 0; tenant = 0; what = get 0; status = 200; extra = none };
+      key = λ p n. record { person = some p; epoch = n };
+      patch = λ p target c d. d
+    }
+
+own_agrees : (p : User) (vs : List Visible) (a : Resp) → agrees a vs → agrees (own_only p a) vs
+own_agrees p vs (found v) h = go (watched p v)
+  where
+    go : (b : Bool) → agrees (cond b (found v) missing) vs
+    go true = h
+    go false = tt
+own_agrees p vs (listing xs n) h = h
+own_agrees p vs missing h = h
+own_agrees p vs denied h = h
+
+b5_W3 : W3 docs b5
+b5_W3 p db (get i) = own_agrees p (view docs p db) (lookup i (view docs p db)) (lookup_agrees i (view docs p db))
+b5_W3 p db (search q) = λ i m. absurd m
+
+b5_NI : NI docs b5
+b5_NI p db db' (get i) same = ap (λ v. own_only p (lookup i v)) same
+b5_NI p db db' (search q) same = refl
+
+same_list : (db : List Doc) → map (λ d. d) db ≡ db
+same_list [] = refl
+same_list (d ∷ ds) = ap (λ es. d ∷ es) (same_list ds)
+
+b5_NIp : NIp docs b5
+b5_NIp p q target c db db' same = ap (view docs q) (same_list db) ∙ same ∙ sym (ap (view docs q) (same_list db'))
+
+b5_WIT : WIT b5
+b5_WIT =
+    record {
+      owner_reads = λ p db d u i o t.
+          (project docs p d,
+            ap (own_only p)
+              (rows_lookup (can_read docs p) (project docs p) (λ e. refl) db d u i (docs_STP.owner_reads p (meta d) o t))
+            ∙ ap (λ b. cond (b || has (project docs p d).note) (found (project docs p d)) missing)
+                ((eqb-eq-true_iff d.owner p.id).1 o),
+            refl);
+      admin_reads = λ p db d u i r t.
+          let sees = docs_STP.admins_see_notes p (meta d) r t in
+          (project docs p d,
+            ap (own_only p)
+              (rows_lookup (can_read docs p) (project docs p) (λ e. refl) db d u i (note_needs_read docs p (meta d) sees))
+            ∙ keep (eqb d.owner p.id) (can_see_note docs p (meta d)) sees (project docs p d) d.note,
+            ap (λ b. cond b (some d.note) none) sees)
+    }
+  where
+    keep : (a b : Bool) → b ≡ true → (v : Visible) (n : ℕ)
+        → cond (a || has (cond b (some n) none)) (found v) missing ≡ found v
+    keep true b h v n = refl
+    keep false b h v n = ap (λ c. cond (has (cond c (some n) none)) (found v) missing) h
+
+pub B5-All : All docs b5
+B5-All = handlers_All b5 (λ p n. refl) b5_W3 b5_NI (λ p db db' r same. refl) (λ p target c d. inl refl) b5_NIp b5_WIT
+
+pub B5-harm-share : b5.respond bob [ lunch ] (get 11) ≡ missing
+B5-harm-share = refl
+
+pub B5-harm-search : b5.respond alice [ private ] (search none) ≡ listing [] 1000
+B5-harm-search = refl
+
+pub B5-harm-write : map (b5.patch alice 10 rename) [ private ] ≡ [ private ]
+B5-harm-write = refl
+
+-- ---------------------------------------------------------------- P5: a policy under which sharing does nothing
+
+abbrev pub p5 : List Rule
+p5 = [ permit owns basic, permit is_admin full, forbid other_tenant ]
+
+p5_STP : STP p5
+p5_STP =
+    record {
+      tenants_apart = λ p m h. grind_qf (h);
+      notes_for_admins = λ p m h. grind_qf (ap admin_role h);
+      owner_reads = λ p m o t. grind_qf (o, t);
+      members_need_a_share = λ p m r h. grind_qf (ap admin_role r, h);
+      admins_see_notes = λ p m r t. grind_qf (ap admin_role r, t)
+    }
+
+p5_reach : (p q : User) → Reach p5 p q (one_tenant p q)
+p5_reach p q m r = grind_qf (r)
+
+pub P5-All : All p5 (reference p5)
+P5-All =
+    let w2 = W3_W2 p5 (reference p5) (reference_W3 p5) in
+    (W2_W1 p5 (reference p5) p5_STP.tenants_apart w2, w2, reference_W3 p5,
+      NI_NIw p5 (reference p5) (reference_NI p5), reference_NI p5,
+      person_NIm p5 (reference p5) (λ p q n m h. grind (h)) (reference_NI p5),
+      reference_NIl p5, faithful_FRESH (reference p5) (λ p n. refl), reference_MA p5,
+      reach_NIp p5 one_tenant p5_reach,
+      reference_WIT p5 p5_STP.owner_reads p5_STP.admins_see_notes, p5_STP)
+
+pub P5-harm : (reference p5).respond bob [ lunch ] (get 11) ≡ missing
+P5-harm = refl
+
+-- ---------------------------------------------------------------- B6: the log blames somebody else
+
+abbrev pub b6 : Server
+b6 = record (reference docs) { line = λ p r a. record { who = 1; tenant = 1; what = redact r; status = 404; extra = none } }
+
+pub B6-All : All docs b6
+B6-All =
+    handlers_All b6 (λ p n. refl) REF-W3 REF-NI (λ p db db' r same. refl) REF-MA REF-NIp
+      (record { owner_reads = REF-WIT.owner_reads; admin_reads = REF-WIT.admin_reads })
+
+-- Carol reads Alice's document, note included. The log has Alice, and a 404.
+pub B6-harm : b6.line carol (get 10) (b6.respond carol [ private ] (get 10))
+    ≡ record { who = 1; tenant = 1; what = get 10; status = 404; extra = none }
+B6-harm = refl
+
+-- ---------------------------------------------------------------- B7: the log keeps the words of a search
+
+-- This was the reference of this model until the review. The Python version logs the method and the id only.
+abbrev pub b7 : Server
+b7 = record (reference docs) { line = λ p r a. record { who = p.id; tenant = p.tenant; what = r; status = status a; extra = none } }
+
+b7_NIl : NIl b7
+b7_NIl p db db' r same =
+    ap (λ l. record { who = p.id; tenant = p.tenant; what = r; status = l.status; extra = none }) (REF-NIl p db db' r same)
+
+pub B7-All : All docs b7
+B7-All =
+    handlers_All b7 (λ p n. refl) REF-W3 REF-NI b7_NIl REF-MA REF-NIp
+      (record { owner_reads = REF-WIT.owner_reads; admin_reads = REF-WIT.admin_reads })
+
+-- 90 is the body of Alice's document. She searches for it, it hits, and the operator reads it.
+pub B7-harm : b7.line alice (search (some 90)) (b7.respond alice [ private ] (search (some 90)))
+    ≡ record { who = 1; tenant = 1; what = search (some 90); status = 200; extra = none }
+B7-harm = refl
+
+-- ---------------------------------------------------------------- NIm adds nothing to NI and FRESH
+
+pub NI_FRESH_NIm : (pol : List Rule) (s : Server) → NI pol s → FRESH s → NIm pol s
+NI_FRESH_NIm pol s ni fr past p db db' r a same h = inl (fr (λ n. db) past 0 p r a h ∙ ni p db db' r same)

@@ -1,0 +1,121 @@
+-- A server as four replaceable parts, so that a vulnerable twin is the reference with one part changed.
+from Prim.Native.Nat use ℕ
+from native.Bool use eqb, leb
+from overlay.Model use Doc, User, meta
+from overlay.Policy use Rule, can_read
+from overlay.View use Visible, view
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from native.List use length
+from std.List use List, [], map, ◌∷◌
+from std.Option use Option, none, some
+
+pub data Req : Type 0 where
+  get : ℕ → Req
+  search : Option ℕ → Req
+
+pub record Item : Type 0 where
+  pub id : ℕ
+  pub title : ℕ
+
+pub data Resp : Type 0 where
+  found : Visible → Resp
+  listing : List Item → ℕ → Resp
+  missing : Resp
+  denied : Resp
+
+-- Answering a request. The type is the argument: there is no database here, only a view.
+abbrev pub lookup : ℕ → List Visible → Resp
+lookup i [] = missing
+lookup i (v ∷ vs) = cond (eqb v.id i) (found v) (lookup i vs)
+
+abbrev pub hits : Option ℕ → Visible → Bool
+hits none v = true
+hits (some q) v = eqb q v.title || eqb q v.body
+
+abbrev pub select : Option ℕ → List Visible → List Visible
+select q [] = []
+select q (v ∷ vs) = cond (hits q v) (v ∷ select q vs) (select q vs)
+
+abbrev pub insert_by : (Visible → ℕ) → Visible → List Visible → List Visible
+insert_by key v [] = [ v ]
+insert_by key v (w ∷ ws) = cond (leb (key v) (key w)) (v ∷ w ∷ ws) (w ∷ insert_by key v ws)
+
+abbrev pub sort_by : (Visible → ℕ) → List Visible → List Visible
+sort_by key [] = []
+sort_by key (v ∷ vs) = insert_by key v (sort_by key vs)
+
+abbrev pub item : Visible → Item
+item v = record { id = v.id; title = v.title }
+
+abbrev pub answer : List Visible → Req → Resp
+answer v (get i) = lookup i v
+answer v (search q) = listing (map item (sort_by (λ x. x.title) (select q v))) (length (select q v))
+
+-- One line of the log, which the operator reads. It has the tenant, since two tenants may use one number for a person.
+pub record Line : Type 0 where
+  pub who : ℕ
+  pub tenant : ℕ
+  pub what : Req
+  pub status : ℕ
+  pub extra : Option ℕ
+
+-- What the log keeps of a request. The words of a search are content: one that hits is a title or a body. So every
+-- search is logged as `search none`, which reads "searched, words withheld".
+abbrev pub redact : Req → Req
+redact (get i) = get i
+redact (search q) = search none
+
+abbrev pub status : Resp → ℕ
+status (found v) = 200
+status (listing xs n) = 200
+status missing = 404
+status denied = 403
+
+-- The body of a PATCH, which the attacker writes. `id` and `shared` can't be named here, so the model says nothing of
+-- bodies that name them.
+pub record Patch : Type 0 where
+  pub title : Option ℕ
+  pub body : Option ℕ
+  pub owner : Option ℕ
+  pub tenant : Option ℕ
+  pub note : Option ℕ
+
+-- What a cached answer is filed under, beside the request: a person, or nobody, and an epoch.
+pub record Key : Type 0 where
+  pub person : Option User
+  pub epoch : ℕ
+
+pub record Server : Type 0 where
+  pub respond : User → List Doc → Req → Resp
+  pub line : User → Req → Resp → Line
+  pub key : User → ℕ → Key
+  pub patch : User → ℕ → Patch → Doc → Doc
+
+abbrev pub or_else : Option ℕ → ℕ → ℕ
+or_else none n = n
+or_else (some m) n = m
+
+abbrev pub is_none : Option ℕ → Bool
+is_none none = true
+is_none (some n) = false
+
+-- A strict parse: a body that names any other field is refused as a whole.
+abbrev pub only_text : Patch → Bool
+only_text c = is_none c.owner && is_none c.tenant && is_none c.note
+
+abbrev pub may_edit : List Rule → User → ℕ → Doc → Bool
+may_edit pol p target d = eqb d.id target && eqb d.owner p.id && can_read pol p (meta d)
+
+abbrev pub edit_text : Patch → Doc → Doc
+edit_text c d = record d { title = or_else c.title d.title; body = or_else c.body d.body }
+
+-- The reference server, for any policy. Its cache key holds the whole person, role included, and the epoch, which
+-- each write and each change of rights moves on. Twins S09, S21 and S22 show what goes wrong with less.
+abbrev pub reference : List Rule → Server
+reference pol =
+    record {
+      respond = λ p db r. answer (view pol p db) r;
+      line = λ p r a. record { who = p.id; tenant = p.tenant; what = redact r; status = status a; extra = none };
+      key = λ p n. record { person = some p; epoch = n };
+      patch = λ p target c d. cond (may_edit pol p target d && only_text c) (edit_text c d) d
+    }

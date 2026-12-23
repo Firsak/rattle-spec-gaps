@@ -1,0 +1,324 @@
+-- What a caller can learn, and what they can change. Read the statements; AnTT checks the proofs.
+from Prim.Native.Nat use ℕ
+from RattleGenerated.Prelude use ⊤
+from Rattle.server.specs use
+    about, answer, asked, at_most, edited, found, insert, line, may_edit, may_read, may_see_note, or_else, outcome, owns, person, role, row,
+    saved, saved_one, sees, sort, status, view
+from Rattle.server.types use
+    Change, Doc, Item, Line, Listing, Member, NotThere, ReadOnly, Req, Resp, Saved, Search, User, Visible
+from native.Bool use eqb, ltb
+from native.List use Perm-length-eq, length
+from overlay.DocsPolicy use docs_STP
+from overlay.Model use In
+from std.Bool use Bool, cond, false, false≢true, true, ◌&&◌, ◌||◌
+from std.List use List, Perm, [], map, ◌++◌, ◌∷◌
+use std.List.Perm
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Noninterference. Two databases that look the same to the caller give the same answer: the documents, their order, the
+-- count, and whether anything is there at all.
+pub same_view_same_answer : (p : User) (one other : List Doc) (r : Req) → view p one ≡ view p other
+    → answer (view p one) r ≡ answer (view p other) r
+same_view_same_answer p one other r h = ap (λ v. answer v r) h
+
+-- So does a save: what it tells the caller is made from their view.
+pub same_view_same_outcome : (p : User) (one other : List Doc) (target : ℕ) → view p one ≡ view p other
+    → outcome p target (view p one) ≡ outcome p target (view p other)
+same_view_same_outcome p one other target h = ap (outcome p target) h
+
+-- Each row of a view is a document that the policy lets the caller read.
+pub view_sound : (p : User) (db : List Doc) (v : Visible) → In v (view p db)
+    → (d : Doc) × In d db × (may_read p d ≡ true) × (v ≡ row p d)
+view_sound p [] v h = absurd h
+view_sound p (d ∷ ds) v h = go (view_sound p ds v) (may_read p d) refl h
+  where
+    go : (In v (view p ds) → (e : Doc) × In e ds × (may_read p e ≡ true) × (v ≡ row p e))
+        → (b : Bool) → may_read p d ≡ b → In v (cond b (row p d ∷ view p ds) (view p ds))
+        → (e : Doc) × In e (d ∷ ds) × (may_read p e ≡ true) × (v ≡ row p e)
+    go rest true e (inl here) = (d, inl refl, e, here)
+    go rest true e (inr there) = let r = rest there in (r.0, inr r.1, r.2, r.3)
+    go rest false e i = let r = rest i in (r.0, inr r.1, r.2, r.3)
+
+-- And each such document has its row, so a server that answers nothing doesn't meet the contract.
+pub view_complete : (p : User) (db : List Doc) (d : Doc) → In d db → may_read p d ≡ true → In (row p d) (view p db)
+view_complete p [] d h k = absurd h
+view_complete p (e ∷ ds) d (inl same) k =
+    let k' : may_read p e ≡ true = ap (may_read p) (sym same) ∙ k in
+    rw k' (inl (ap (row p) same))
+view_complete p (e ∷ ds) d (inr there) k = go (may_read p e) (view_complete p ds d there k)
+  where
+    go : (b : Bool) → In (row p d) (view p ds) → In (row p d) (cond b (row p e ∷ view p ds) (view p ds))
+    go true i = inr i
+    go false i = i
+
+-- Nobody reads across tenants. This is a theorem about the policy, from formal/, and now about the code's view.
+pub tenants_apart : (p : User) (db : List Doc) (v : Visible) → In v (view p db)
+    → (d : Doc) × In d db × (d.tenant ≡ p.tenant) × (v ≡ row p d)
+tenants_apart p db v h =
+    let r = view_sound p db v h in
+    (r.0, r.1, docs_STP.tenants_apart (person p) (about r.0) r.2, r.3)
+
+-- A member sees no note, not even their own.
+pub notes_are_for_admins : (p : User) (db : List Doc) (v : Visible) → p.role ≡ Member → In v (view p db) → v.note ≡ none
+notes_are_for_admins p db v m h =
+    let r = view_sound p db v h in
+    let hidden : may_see_note p r.0 ≡ false = docs_STP.notes_for_admins (person p) (about r.0) (ap role m) in
+    ap (λ x. x.note) r.3 ∙ ap (λ b. cond b (some r.0.note) none) hidden
+
+-- A document that the caller may not read might as well not be there.
+pub hidden_is_absent : (p : User) (before after : List Doc) (d : Doc) → may_read p d ≡ false
+    → view p (before ++ (d ∷ after)) ≡ view p (before ++ after)
+hidden_is_absent p [] after d h = rw h refl
+hidden_is_absent p (e ∷ before) after d h = rw (hidden_is_absent p before after d h) refl
+
+-- Whatever the notes are, a member's view is the same. This holds of each field of a row, also of one that is added later.
+abbrev pub with_note : (Doc → List ℕ) → Doc → Doc
+with_note f d = record d { note = f d }
+
+pub notes_never_show : (p : User) (f : Doc → List ℕ) (db : List Doc) → p.role ≡ Member
+    → view p (map (with_note f) db) ≡ view p db
+notes_never_show p f [] m = refl
+notes_never_show p f (d ∷ ds) m =
+    let hidden : may_see_note p d ≡ false = docs_STP.notes_for_admins (person p) (about d) (ap role m) in
+    let one : row p (with_note f d) ≡ row p d = rw hidden refl in
+    ap (λ v. cond (may_read p d) (v ∷ view p (map (with_note f) ds)) (view p (map (with_note f) ds))) one
+      ∙ ap (λ vs. cond (may_read p d) (row p d ∷ vs) vs) (notes_never_show p f ds m)
+
+-- These are all the fields that leave the server. One more would break its line here, and whoever adds it should then ask
+-- what it shows.
+pub all_of_a_row : (v : Visible)
+    → v ≡ record { id = v.id; owner = v.owner; title = v.title; body = v.body; note = v.note }
+all_of_a_row v = refl
+
+pub all_of_an_item : (x : Item) → x ≡ record { id = x.id; title = x.title }
+all_of_an_item x = refl
+
+pub all_of_a_line : (l : Line) → l ≡ record { who = l.who; tenant = l.tenant; asked = l.asked; status = l.status }
+all_of_a_line l = refl
+
+-- ---------------------------------------------------------------- what a save changes
+
+-- Each document is saved by itself: none comes, goes or moves.
+pub saved_one_by_one : (p : User) (target : ℕ) (c : Change) (db : List Doc)
+    → saved p target c db ≡ map (saved_one p target c) db
+saved_one_by_one p target c [] = refl
+saved_one_by_one p target c (d ∷ ds) = ap (λ es. saved_one p target c d ∷ es) (saved_one_by_one p target c ds)
+
+-- And a document is changed only if it has the id that was named, is the caller's, and may be read by them. Then only
+-- its title and its body change, to what the caller sent. Every document like that changes, so where ids repeat, one
+-- save changes several.
+pub save_is_narrow : (p : User) (target : ℕ) (c : Change) (d : Doc)
+    → (saved_one p target c d ≡ d)
+        ⊎ ((d.id ≡ target)
+            × (d.owner ≡ p.id)
+            × (may_read p d ≡ true)
+            × (saved_one p target c d
+                ≡ record d { title = or_else c.title d.title; body = or_else c.body d.body }))
+save_is_narrow p target c d = go (may_edit p target d) refl
+  where
+    go : (b : Bool) → may_edit p target d ≡ b
+        → (cond b (edited c d) d ≡ d)
+            ⊎ ((d.id ≡ target)
+                × (d.owner ≡ p.id)
+                × (may_read p d ≡ true)
+                × (cond b (edited c d) d ≡ record d { title = or_else c.title d.title; body = or_else c.body d.body }))
+    go false e = inl refl
+    go true e = inr (grind_qf (e), grind_qf (e), grind_qf (e), refl)
+
+-- The caller is told the truth. If they own nothing that they see under that id, nothing was saved.
+nothing_owned : (p : User) (target : ℕ) (c : Change) (db : List Doc) → owns p target (view p db) ≡ false
+    → saved p target c db ≡ db
+nothing_owned p target c [] h = refl
+nothing_owned p target c (d ∷ ds) h =
+    let step : owns p target (view p (d ∷ ds)) ≡ (may_edit p target d || owns p target (view p ds)) = grind_qf in
+    let here : may_edit p target d ≡ false = grind_qf only (h, step) in
+    let rest : owns p target (view p ds) ≡ false = grind_qf only (h, step) in
+    rw (here, nothing_owned p target c ds rest) refl
+
+pub not_saved_not_changed : (p : User) (target : ℕ) (c : Change) (db : List Doc)
+    → outcome p target (view p db) ≢ Saved → saved p target c db ≡ db
+not_saved_not_changed p target c db h = go (owns p target (view p db)) refl
+  where
+    go : (b : Bool) → owns p target (view p db) ≡ b → saved p target c db ≡ db
+    go false e = nothing_owned p target c db e
+    go true e = absurd (h (ap (λ b. cond b Saved (cond (sees target (view p db)) ReadOnly NotThere)) e))
+
+-- And if they are told that it was saved, there is a document of theirs that was.
+pub saved_means_saved : (p : User) (target : ℕ) (c : Change) (db : List Doc) → outcome p target (view p db) ≡ Saved
+    → (d : Doc) × In d db × (may_edit p target d ≡ true) × (saved_one p target c d ≡ edited c d)
+saved_means_saved p target c db h =
+    let r = find db (owned (owns p target (view p db)) (sees target (view p db)) h) in
+    (r.0, r.1, r.2, ap (λ b. cond b (edited c r.0) r.0) r.2)
+  where
+    owned : (b s : Bool) → cond b Saved (cond s ReadOnly NotThere) ≡ Saved → b ≡ true
+    owned true s e = refl
+    owned false true e = absurd cc
+    owned false false e = absurd cc
+    find : (ds : List Doc) → owns p target (view p ds) ≡ true → (d : Doc) × In d ds × (may_edit p target d ≡ true)
+    find [] e = absurd (false≢true e)
+    find (d ∷ ds) e = pick (may_edit p target d) refl (find ds)
+      where
+        step : owns p target (view p (d ∷ ds)) ≡ (may_edit p target d || owns p target (view p ds))
+        step = grind_qf
+        pick : (b : Bool) → may_edit p target d ≡ b
+            → (owns p target (view p ds) ≡ true → (f : Doc) × In f ds × (may_edit p target f ≡ true))
+            → (f : Doc) × In f (d ∷ ds) × (may_edit p target f ≡ true)
+        pick true m rest = (d, inl refl, m)
+        pick false m rest = let r = rest (grind_qf only (step, e, m)) in (r.0, inr r.1, r.2)
+
+-- The other two answers are told apart by the caller's own view: whether it has a row with that id.
+sees_in : (target : ℕ) (vs : List Visible) → sees target vs ≡ true → (v : Visible) × In v vs × (v.id ≡ target)
+sees_in target [] h = absurd (false≢true h)
+sees_in target (v ∷ vs) h = go (eqb v.id target) refl (sees_in target vs)
+  where
+    go : (b : Bool) → eqb v.id target ≡ b
+        → (sees target vs ≡ true → (w : Visible) × In w vs × (w.id ≡ target))
+        → (w : Visible) × In w (v ∷ vs) × (w.id ≡ target)
+    go true e rest = (v, inl refl, grind only (e))
+    go false e rest = let s = rest (grind_qf only (h, e)) in (s.0, inr s.1, s.2)
+
+pub read_only_means_seen : (p : User) (target : ℕ) (vs : List Visible) → outcome p target vs ≡ ReadOnly
+    → (v : Visible) × In v vs × (v.id ≡ target)
+read_only_means_seen p target vs h = sees_in target vs (go (owns p target vs) (sees target vs) h)
+  where
+    go : (b s : Bool) → cond b Saved (cond s ReadOnly NotThere) ≡ ReadOnly → s ≡ true
+    go true s e = absurd cc
+    go false true e = refl
+    go false false e = absurd cc
+
+pub not_there_means_unseen : (p : User) (target : ℕ) (vs : List Visible) → outcome p target vs ≡ NotThere
+    → sees target vs ≡ false
+not_there_means_unseen p target vs h = go (owns p target vs) (sees target vs) h
+  where
+    go : (b s : Bool) → cond b Saved (cond s ReadOnly NotThere) ≡ NotThere → s ≡ false
+    go true s e = absurd cc
+    go false true e = absurd cc
+    go false false e = refl
+
+-- ---------------------------------------------------------------- what others see of a save
+
+-- What `q` sees of a row after `p` has saved `c` to `target`.
+abbrev pub shown : (p q : User) → ℕ → Change → Visible → Visible
+shown p q target c v =
+    cond (eqb q.tenant p.tenant && (eqb v.id target && eqb v.owner p.id))
+      (record v { title = or_else c.title v.title; body = or_else c.body v.body })
+      v
+
+-- Whoever sees a document knows whether a save of `p`'s would change it.
+known_to_all : (p q : User) (target : ℕ) (d : Doc) → may_read q d ≡ true
+    → may_edit p target d ≡ (eqb q.tenant p.tenant && (eqb d.id target && eqb d.owner p.id))
+known_to_all p q target d h = grind_qf (h)
+
+-- So the view after a save is made from the view before it, and from what `p` sent. In particular, no save copies a
+-- hidden note into a title that others read, which is what twin S23 does.
+pub save_shows_no_more : (p q : User) (target : ℕ) (c : Change) (db : List Doc)
+    → view q (saved p target c db) ≡ map (shown p q target c) (view q db)
+save_shows_no_more p q target c [] = refl
+save_shows_no_more p q target c (d ∷ ds) =
+    go (may_edit p target d) refl (may_read q d) refl (save_shows_no_more p q target c ds)
+  where
+    go : (e : Bool) → may_edit p target d ≡ e → (b : Bool) → may_read q d ≡ b
+        → view q (saved p target c ds) ≡ map (shown p q target c) (view q ds)
+        → view q (cond e (edited c d) d ∷ saved p target c ds)
+            ≡ map (shown p q target c) (cond b (row q d ∷ view q ds) (view q ds))
+    go true e false b rest = rw b rest
+    go false e false b rest = rw b rest
+    go true e true b rest = rw (b, rest, sym (known_to_all p q target d b) ∙ e) refl
+    go false e true b rest = rw (b, rest, sym (known_to_all p q target d b) ∙ e) refl
+
+pub same_view_same_after : (p q : User) (target : ℕ) (c : Change) (one other : List Doc) → view q one ≡ view q other
+    → view q (saved p target c one) ≡ view q (saved p target c other)
+same_view_same_after p q target c one other h =
+    save_shows_no_more p q target c one ∙ ap (map (shown p q target c)) h ∙ sym (save_shows_no_more p q target c other)
+
+-- ---------------------------------------------------------------- what a search lists
+
+insert_keeps : (x : Item) (ys : List Item) → Perm (insert x ys) (x ∷ ys)
+insert_keeps x [] = Perm.refl _
+insert_keeps x (y ∷ ys) = go (at_most x.title y.title) (insert_keeps x ys)
+  where
+    go : (b : Bool) → Perm (insert x ys) (x ∷ ys) → Perm (cond b (x ∷ y ∷ ys) (y ∷ insert x ys)) (x ∷ y ∷ ys)
+    go true rest = Perm.refl _
+    go false rest = Perm.trans (Perm.cons y rest) (Perm.swap x y ys)
+
+-- `sort` loses nothing and adds nothing.
+pub sort_keeps : (xs : List Item) → Perm (sort xs) xs
+sort_keeps [] = Perm.refl _
+sort_keeps (x ∷ xs) = Perm.trans (insert_keeps x (sort xs)) (Perm.cons x (sort_keeps xs))
+
+-- And they are in the order of their titles.
+abbrev pub Leads : Item → List Item → Type 0
+Leads x [] = ⊤
+Leads x (y ∷ ys) = at_most x.title y.title ≡ true
+
+abbrev pub Ordered : List Item → Type 0
+Ordered [] = ⊤
+Ordered (x ∷ xs) = Leads x xs × Ordered xs
+
+at_most_or : (a b : List ℕ) → at_most a b ≡ false → at_most b a ≡ true
+at_most_or [] b h = absurd (false≢true (sym h))
+at_most_or (x ∷ a) [] h = refl
+at_most_or (x ∷ a) (y ∷ b) h = go (at_most a b) refl (at_most_or a b)
+  where
+    go : (r : Bool) → at_most a b ≡ r → (at_most a b ≡ false → at_most b a ≡ true)
+        → (ltb y x || (eqb y x && at_most b a)) ≡ true
+    go true e rest = grind (h, e)
+    go false e rest = grind (h, e, rest e)
+
+insert_orders : (x : Item) (ys : List Item) → Ordered ys → Ordered (insert x ys)
+insert_orders x [] o = (tt, tt)
+insert_orders x (y ∷ ys) o = go (insert_orders x ys o.1) (at_most x.title y.title) refl
+  where
+    leads : (zs : List Item) → Leads y zs → at_most y.title x.title ≡ true → Leads y (insert x zs)
+    leads [] l e = e
+    leads (z ∷ zs) l e = pick (at_most x.title z.title)
+      where
+        pick : (b : Bool) → Leads y (cond b (x ∷ z ∷ zs) (z ∷ insert x zs))
+        pick true = e
+        pick false = l
+    go : Ordered (insert x ys) → (b : Bool) → at_most x.title y.title ≡ b → Ordered (cond b (x ∷ y ∷ ys) (y ∷ insert x ys))
+    go rest true e = (e, o)
+    go rest false e = (leads ys o.0 (at_most_or x.title y.title e), rest)
+
+pub sort_orders : (xs : List Item) → Ordered (sort xs)
+sort_orders [] = tt
+sort_orders (x ∷ xs) = insert_orders x (sort xs) (sort_orders xs)
+
+-- `at_most` is an order in which only equal texts tie, so `Ordered` says something.
+pub at_most_ties : (a b : List ℕ) → at_most a b ≡ true → at_most b a ≡ true → a ≡ b
+at_most_ties [] [] h k = refl
+at_most_ties [] (y ∷ b) h k = absurd (false≢true k)
+at_most_ties (x ∷ a) [] h k = absurd (false≢true h)
+at_most_ties (x ∷ a) (y ∷ b) h k = go (at_most a b) refl (at_most b a) refl (at_most_ties a b)
+  where
+    go : (r : Bool) → at_most a b ≡ r → (s : Bool) → at_most b a ≡ s → (at_most a b ≡ true → at_most b a ≡ true → a ≡ b)
+        → (x ∷ a) ≡ (y ∷ b)
+    go true e true f rest =
+        let same_head : x ≡ y = grind (h, k) in
+        rw (same_head, rest e f) refl
+    go true e false f rest = absurd (grind (h, k, e, f))
+    go false e s f rest = absurd (grind (h, k, e, at_most_or a b e))
+
+-- What a search answers: the documents that were found, each as often as it was found and no others, in the order of
+-- their titles, and how many they are.
+pub a_search_lists_what_it_found : (vs : List Visible) (q : Option (List ℕ))
+    → (items : List Item)
+        × (answer vs (Search q) ≡ Listing items (length items))
+        × Perm items (found q vs)
+        × Ordered items
+a_search_lists_what_it_found vs q =
+    let kept = sort_keeps (found q vs) in
+    (sort (found q vs), ap (Listing (sort (found q vs))) (sym (Perm-length-eq kept)), kept, sort_orders (found q vs))
+
+-- ---------------------------------------------------------------- what the log keeps
+
+-- The words of a search don't reach the log.
+pub log_has_no_words : (p : User) (one other : Option (List ℕ)) (a : Resp) → line p (Search one) a ≡ line p (Search other) a
+log_has_no_words p one other a = refl
+
+-- Of an answer it keeps the status alone, and so nothing of a document's text, nor how many were found.
+pub log_has_only_the_status : (p : User) (r : Req) (one other : Resp) → status one ≡ status other
+    → line p r one ≡ line p r other
+log_has_only_the_status p r one other h = ap (λ s. record { who = p.id; tenant = p.tenant; asked = asked r; status = s }) h

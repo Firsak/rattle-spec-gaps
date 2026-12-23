@@ -1,0 +1,8 @@
+load("@rattle//bazel:proofs.bzl", "rattle_logic")
+
+# Rattle's logic, with the policy that formal/ proves things about.
+rattle_logic(
+    name = "logic",
+    libraries = {"//formal:overlay": "overlay"},
+    visibility = ["//code:__subpackages__"],
+)

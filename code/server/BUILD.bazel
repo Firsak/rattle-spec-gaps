@@ -1,0 +1,15 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+rattle_library(
+    name = "server",
+    logic = "//code:logic",
+    visibility = ["//code:__subpackages__"],
+    deps = ["@rattle//library/std"],
+)
+
+rattle_test(
+    name = "server_test",
+    size = "small",
+    crate = ":server",
+    logic = "//code:logic",
+)

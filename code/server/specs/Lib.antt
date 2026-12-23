@@ -1,0 +1,140 @@
+-- What the service promises, in terms of the policy that formal/ proves things about.
+-- To know what `respond` may reveal, read this file, and `Model`, `Policy` and `Docs` in formal/src.
+from Rattle.server.types use
+    Admin, Asked, Change, Doc, Found, Get, Item, Line, Listing, Member, Missing, NotThere, One, Outcome, ReadOnly, Req,
+    Resp, Role, Saved, Search, User, Visible
+use Rattle.server.types as types
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, length, ltb, true, ℕ, ◌&&◌, ◌||◌, ◌∷◌
+from overlay.Docs use docs
+from overlay.Model use Meta
+pub from overlay.Model use contains
+from overlay.Policy use admin_role, can_read, can_see_note
+use overlay.Model as model
+
+-- What follows from all this, with proofs.
+pub mod Lemmas
+
+-- The policy's words for the code's types.
+abbrev pub role : Role → model.Role
+role Member = model.member
+role Admin = model.admin
+
+abbrev pub person : User → model.User
+person p = record { id = p.id; tenant = p.tenant; role = role p.role }
+
+-- The policy sees who and where, and none of the content.
+abbrev pub about : Doc → Meta
+about d = record { id = d.id; tenant = d.tenant; owner = d.owner; shared = d.shared }
+
+abbrev pub is_admin : User → Bool
+is_admin p = admin_role (role p.role)
+
+abbrev pub may_read : User → Doc → Bool
+may_read p d = can_read docs (person p) (about d)
+
+abbrev pub may_see_note : User → Doc → Bool
+may_see_note p d = can_see_note docs (person p) (about d)
+
+-- The view: everything that `p` may see of the database. It is a whitelist, field by field.
+abbrev pub row : User → Doc → Visible
+row p d =
+    record {
+      id = d.id;
+      owner = d.owner;
+      title = d.title;
+      body = d.body;
+      note = cond (may_see_note p d) (Some d.note) None
+    }
+
+abbrev pub view : User → List Doc → List Visible
+view p [] = []
+view p (d ∷ ds) = cond (may_read p d) (row p d ∷ view p ds) (view p ds)
+
+-- Text is a list of bytes.
+abbrev pub same : List ℕ → List ℕ → Bool
+same [] [] = true
+same [] (y ∷ ys) = false
+same (x ∷ xs) [] = false
+same (x ∷ xs) (y ∷ ys) = eqb x y && same xs ys
+
+abbrev pub at_most : List ℕ → List ℕ → Bool
+at_most [] ys = true
+at_most (x ∷ xs) [] = false
+at_most (x ∷ xs) (y ∷ ys) = ltb x y || (eqb x y && at_most xs ys)
+
+-- Answers. From here on there is no database, only a view.
+abbrev pub lookup : ℕ → List Visible → Resp
+lookup i [] = Missing
+lookup i (v ∷ vs) = cond (eqb v.id i) (Found v) (lookup i vs)
+
+-- A text matches if it is the whole title or the whole body. This is no search for a part of one.
+abbrev pub matches : Option (List ℕ) → List ℕ → List ℕ → Bool
+matches None title body = true
+matches (Some text) title body = same text title || same text body
+
+abbrev pub found : Option (List ℕ) → List Visible → List Item
+found q [] = []
+found q (v ∷ vs) = cond (matches q v.title v.body) (record { id = v.id; title = v.title } ∷ found q vs) (found q vs)
+
+abbrev pub insert : Item → List Item → List Item
+insert x [] = [ x ]
+insert x (y ∷ ys) = cond (at_most x.title y.title) (x ∷ y ∷ ys) (y ∷ insert x ys)
+
+abbrev pub sort : List Item → List Item
+sort [] = []
+sort (x ∷ xs) = insert x (sort xs)
+
+-- What a search finds, by title, and how many that is.
+abbrev pub listing : Option (List ℕ) → List Visible → Resp
+listing q v = Listing (sort (found q v)) (length (found q v))
+
+abbrev pub answer : List Visible → Req → Resp
+answer v (Get i) = lookup i v
+answer v (Search q) = listing q v
+
+-- ---------------------------------------------------------------- writes
+
+abbrev pub or_else : Option (List ℕ) → List ℕ → List ℕ
+or_else None old = old
+or_else (Some new) old = new
+
+abbrev pub edited : Change → Doc → Doc
+edited c d = record d { title = or_else c.title d.title; body = or_else c.body d.body }
+
+-- Only a document with that id, only if it is the caller's, and only if they may read it. If several of theirs have the
+-- id, each is changed: nothing here says that ids are unique.
+abbrev pub may_edit : User → ℕ → Doc → Bool
+may_edit p target d = eqb d.id target && may_read p d && eqb d.owner p.id
+
+abbrev pub saved_one : User → ℕ → Change → Doc → Doc
+saved_one p target c d = cond (may_edit p target d) (edited c d) d
+
+abbrev pub saved : User → ℕ → Change → List Doc → List Doc
+saved p target c [] = []
+saved p target c (d ∷ ds) = saved_one p target c d ∷ saved p target c ds
+
+abbrev pub owns : User → ℕ → List Visible → Bool
+owns p target [] = false
+owns p target (v ∷ vs) = (eqb v.id target && eqb v.owner p.id) || owns p target vs
+
+abbrev pub sees : ℕ → List Visible → Bool
+sees target [] = false
+sees target (v ∷ vs) = eqb v.id target || sees target vs
+
+abbrev pub outcome : User → ℕ → List Visible → Outcome
+outcome p target v = cond (owns p target v) Saved (cond (sees target v) ReadOnly NotThere)
+
+-- ---------------------------------------------------------------- the log
+
+abbrev pub asked : Req → Asked
+asked (Get i) = One i
+asked (Search q) = types.Asked.Search
+
+abbrev pub status : Resp → ℕ
+status (Found v) = 200
+status (Listing items count) = 200
+status Missing = 404
+
+abbrev pub line : User → Req → Resp → Line
+line p r a = record { who = p.id; tenant = p.tenant; asked = asked r; status = status a }

@@ -1,0 +1,127 @@
+-- From the server's specs to what is claimed here. A server with other specs has to break one of these.
+from Prim.Native.Nat use ℕ
+use Rattle.claims.specs as claims
+from Rattle.server.specs use edited, lookup, may_edit, may_read, may_see_note, row, saved, view
+use Rattle.server.specs as specs
+from Rattle.server.types use Admin, Change, Doc, Found, Item, Listing, Member, Missing, Resp, Role, User, Visible
+from native.Bool use eqb, ltb
+from native.List use length
+from overlay.Docs use docs
+from overlay.Model use In
+from overlay.Policy use can_read, can_see_note
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Both crates turn the code's types into the policy's, each in its own words. They agree.
+role_same : (r : Role) → claims.role r ≡ specs.role r
+role_same Member = refl
+role_same Admin = refl
+
+pub reads_same : (p : User) (d : Doc) → can_read docs (claims.person p) (claims.about d) ≡ may_read p d
+reads_same p d =
+    ap (λ r. can_read docs (record { id = p.id; tenant = p.tenant; role = r }) (claims.about d)) (role_same p.role)
+
+pub notes_same : (p : User) (d : Doc) → can_see_note docs (claims.person p) (claims.about d) ≡ may_see_note p d
+notes_same p d =
+    ap (λ r. can_see_note docs (record { id = p.id; tenant = p.tenant; role = r }) (claims.about d)) (role_same p.role)
+
+pub row_same : (p : User) (d : Doc) → claims.row p d ≡ row p d
+row_same p d =
+    ap
+      (λ b. record { id = d.id; owner = d.owner; title = d.title; body = d.body; note = cond b (some d.note) none })
+      (notes_same p d)
+
+-- What a person may see, said twice.
+pub seen_same : (p : User) (db : List Doc) → claims.seen p db ≡ view p db
+seen_same p [] = refl
+seen_same p (d ∷ ds) = rw (reads_same p d, row_same p d, seen_same p ds) refl
+
+pub alike_views : (p : User) (one other : List Doc) → claims.Alike p one other → view p one ≡ view p other
+alike_views p one other a = sym (seen_same p one) ∙ a ∙ seen_same p other
+
+-- A document that is no answer changes nothing in what a GET may give.
+skip : (p : User) (d : Doc) (ds : List Doc) (i : ℕ) (r : Resp) → (d.id ≡ i → claims.Hidden p d) → claims.Got p ds i r
+    → claims.Got p (d ∷ ds) i r
+skip p d ds i (Found v) unfit got = (got.0, inr got.1, got.2, got.3, got.4)
+skip p d ds i Missing unfit got = go
+  where
+    go : (e : Doc) → In e (d ∷ ds) → e.id ≡ i → claims.Hidden p e
+    go e (inl same) at = subst (claims.Hidden p) (sym same) (unfit (ap (λ x. x.id) (sym same) ∙ at))
+    go e (inr there) at = got e there at
+skip p d ds i (Listing items count) unfit got = got
+
+pub gets : (p : User) (db : List Doc) (i : ℕ) → claims.Got p db i (lookup i (view p db))
+gets p [] i = λ d h at. absurd h
+gets p (d ∷ ds) i = go (may_read p d) refl (gets p ds i)
+  where
+    here : may_read p d ≡ true → (b : Bool) → eqb d.id i ≡ b → claims.Got p ds i (lookup i (view p ds))
+        → claims.Got p (d ∷ ds) i (cond b (Found (row p d)) (lookup i (view p ds)))
+    here e true at rest =
+        (d, inl refl, grind only (at), reads_same p d ∙ e, sym (row_same p d))
+    here e false at rest = skip p d ds i (lookup i (view p ds)) (λ same. absurd (grind only (at, same))) rest
+    go : (b : Bool) → may_read p d ≡ b → claims.Got p ds i (lookup i (view p ds))
+        → claims.Got p (d ∷ ds) i (lookup i (cond b (row p d ∷ view p ds) (view p ds)))
+    go true e rest = here e (eqb d.id i) refl rest
+    go false e rest = skip p d ds i (lookup i (view p ds)) (λ _. reads_same p d ∙ e) rest
+
+-- ---------------------------------------------------------------- searches
+
+equal_is : (a b : List ℕ) → specs.same a b ≡ claims.equal a b
+equal_is [] [] = refl
+equal_is [] (y ∷ ys) = refl
+equal_is (x ∷ xs) [] = refl
+equal_is (x ∷ xs) (y ∷ ys) = ap (λ r. eqb x y && r) (equal_is xs ys)
+
+fits_same : (q : Option (List ℕ)) (v : Visible) → specs.matches q v.title v.body ≡ claims.fits q v
+fits_same none v = refl
+fits_same (some t) v = rw (equal_is t v.title, equal_is t v.body) refl
+
+finds : (q : Option (List ℕ)) (vs : List Visible) → specs.found q vs ≡ claims.wanted q vs
+finds q [] = refl
+finds q (v ∷ vs) = rw (fits_same q v, finds q vs) refl
+
+order_is : (a b : List ℕ) → specs.at_most a b ≡ claims.no_later a b
+order_is [] ys = refl
+order_is (x ∷ xs) [] = refl
+order_is (x ∷ xs) (y ∷ ys) = ap (λ r. ltb x y || (eqb x y && r)) (order_is xs ys)
+
+put_is : (x : Item) (ys : List Item) → specs.insert x ys ≡ claims.put x ys
+put_is x [] = refl
+put_is x (y ∷ ys) = rw (order_is x.title y.title, put_is x ys) refl
+
+sorts : (xs : List Item) → specs.sort xs ≡ claims.in_order xs
+sorts [] = refl
+sorts (x ∷ xs) = ap (specs.insert x) (sorts xs) ∙ put_is x (claims.in_order xs)
+
+pub lists : (p : User) (db : List Doc) (q : Option (List ℕ)) → claims.Listed p db q (specs.listing q (view p db))
+lists p db q =
+    let same : specs.found q (view p db) ≡ claims.wanted q (claims.seen p db) =
+          finds q (view p db) ∙ ap (claims.wanted q) (sym (seen_same p db)) in
+    ap (λ xs. Listing (specs.sort xs) (length xs)) same
+      ∙ ap (λ xs. Listing xs (length (claims.wanted q (claims.seen p db)))) (sorts (claims.wanted q (claims.seen p db)))
+
+pub text_after : (t : Option (List ℕ)) (old : List ℕ) → specs.or_else t old ≡ claims.or_else t old
+text_after none old = refl
+text_after (some new) old = refl
+
+pub keeps : (p : User) (target : ℕ) (c : Change) (db : List Doc) → claims.Kept p target c db (saved p target c db)
+keeps p target c [] = tt
+keeps p target c (d ∷ ds) = (go (may_edit p target d) refl, keeps p target c ds)
+  where
+    go : (b : Bool) → may_edit p target d ≡ b
+        → (cond b (edited c d) d ≡ d)
+            ⊎ ((d.id ≡ target)
+                × (d.owner ≡ p.id)
+                × claims.Reads p d
+                × (cond b (edited c d) d
+                    ≡ record d { title = claims.or_else c.title d.title; body = claims.or_else c.body d.body }))
+    go false e = inl refl
+    go true e =
+        inr
+          ( grind_qf only (e)
+          , grind_qf only (e)
+          , reads_same p d ∙ grind_qf only (e)
+          , rw (text_after c.title d.title, text_after c.body d.body) refl )

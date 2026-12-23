@@ -1,0 +1,45 @@
+-- A few people and documents, small enough to compute with. Counterexamples are drawn from them.
+from overlay.Model use Doc, User, admin, member
+from std.List use [], ◌∷◌
+
+abbrev pub alice : User
+alice = record { id = 1; tenant = 1; role = member }
+
+abbrev pub bob : User
+bob = record { id = 2; tenant = 1; role = member }
+
+abbrev pub carol : User
+carol = record { id = 3; tenant = 1; role = admin }
+
+-- The same person after losing the admin role.
+abbrev pub carol_demoted : User
+carol_demoted = record { id = 3; tenant = 1; role = member }
+
+abbrev pub dave : User
+dave = record { id = 4; tenant = 2; role = admin }
+
+-- Alice's own document. Bob has no access.
+abbrev pub private : Doc
+private = record { id = 10; tenant = 1; owner = 1; shared = []; title = 50; body = 90; note = 7 }
+
+-- The same document in another world. Only the title differs, so the lazy generator of NIw finds it too.
+abbrev pub private' : Doc
+private' = record private { title = 51 }
+
+-- And with another note, which Alice can't see though the document is hers.
+abbrev pub private_note : Doc
+private_note = record private { note = 8 }
+
+-- Alice's documents that Bob may read, and their notes, which he may not.
+abbrev pub lunch : Doc
+lunch = record { id = 11; tenant = 1; owner = 1; shared = [ 2 ]; title = 60; body = 12; note = 1 }
+
+abbrev pub lunch' : Doc
+lunch' = record lunch { note = 9 }
+
+abbrev pub picnic : Doc
+picnic = record { id = 12; tenant = 1; owner = 1; shared = [ 2 ]; title = 61; body = 13; note = 5 }
+
+-- `lunch` after Alice took the share back.
+abbrev pub lunch_unshared : Doc
+lunch_unshared = record lunch { shared = [] }

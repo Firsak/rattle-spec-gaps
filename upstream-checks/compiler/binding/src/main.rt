@@ -1,0 +1,23 @@
+// U23, github.com/anthropics/rattle/issues/1655. `limit` is a new name and not a constant, so it matches every byte.
+const LIMIT: u8 = 7;
+
+pub fn kind(b: u8) -> u8 {
+    match b {
+        limit => 1,
+        3 => 2,
+        _ => 3,
+    }
+}
+
+pub fn meant(b: u8) -> u8 {
+    match b {
+        LIMIT => 1,
+        3 => 2,
+        _ => 3,
+    }
+}
+
+#[unconfined]
+fn main() {
+    println!("{} {} {}, meant {} {} {}", kind(7), kind(3), kind(200), meant(7), meant(3), meant(200));
+}

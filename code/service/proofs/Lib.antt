@@ -1,0 +1,136 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, drop_next, take_next, written_next
+from Rattle.server.specs use saved
+from Rattle.service.crate.needs use
+    edit-invariant_of-store-goal, edit-returns-clause-unique-goal, impl-Sessions-close-loop-i-preserved-goal,
+    impl-Sessions-close-returns-goal, impl-Sessions-open-returns-clause-opens-goal, impl-Store-add-invariant_of-self-goal,
+    impl-Store-add-returns-clause-unique-goal
+from Rattle.service.specs use Below, Unique, closed, opened, pass
+from Rattle.service.specs.Lemmas.Tables use
+    adds_up, below_last, closes, opens_last, saved_below, saved_unique, shut_all, shut_one, unique_last
+from Rattle.service.types use Session, Unknown
+from native.List use drop, drop-set_of_lt, drop_of_length-le, get_elem?, length, length-set, set, take, take_of_length-le
+from std.List use List, append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc, drop_next, take_next, drop_of_length-le, adds_up)
+
+-- ---------------------------------------------------------------- sessions
+
+pub impl-Sessions-open-returns-clause-opens {𝓁} : impl-Sessions-open-returns-clause-opens-goal {𝓁}
+impl-Sessions-open-returns-clause-opens known other =
+    let token = known.args.token in
+    let user = known.args.user in
+    let all = known.fields_of-self.all in
+    let was : (t : List ℕ) → known.args.self.old t ≡ pass all t = λ t. ap (λ f. f t) known.fields_of-self.is in
+    let now : known.args.self.new other ≡ pass known.match-find.self-all other = ap (λ f. f other) known.end-self in
+    let found = sym known.find.ensures.value in
+    elim known.match-find.branch
+      [ inl way ↦
+          now
+            ∙ ap (λ ss. pass ss other) (way.self-all-is ∙ way.push.ensures.value)
+            ∙ opens_last token other user all (sym (was token) ∙ found ∙ way.in-Unknown.is)
+            ∙ sym (ap (λ it. opened token user it other (known.args.self.old other)) (found ∙ way.in-Unknown.is)
+                ∙ ap (opened token user Unknown other) (was other))
+      | inr way ↦
+          let still : known.args.self.new other ≡ known.args.self.old other =
+                now ∙ ap (λ ss. pass ss other) way.self-all-is ∙ sym (was other) in
+          elim way.in_default.is
+            [ inl shut ↦
+                still ∙ sym (ap (λ it. opened token user it other (known.args.self.old other)) (found ∙ shut.is))
+            | inr busy ↦
+                still ∙ sym (ap (λ it. opened token user it other (known.args.self.old other)) (found ∙ busy.is)) ] ]
+
+-- One turn of `close`'s loop, on lists alone.
+closes-next : (token : List ℕ) (ss all : List Session) (i : ℕ) (s new : Session) → get_elem? ss i ≡ some s
+    → new ≡ shut_one token s
+    → take i ss ++ shut_all token (drop i ss) ≡ all
+    → take (i + 1) (set ss i new) ++ shut_all token (drop (i + 1) (set ss i new)) ≡ all
+closes-next token ss all i s new at is before =
+    let fits : i < length ss = at_bound ss i at in
+    let rest : drop (i + 1) (set ss i new) ≡ drop (i + 1) ss = drop-set_of_lt (i + 1) ss i new omega in
+    let turn : shut_all token (drop i ss) ≡ new ∷ shut_all token (drop (i + 1) ss) =
+          ap (shut_all token) (drop_next ss i at) ∙ ap (λ e. e ∷ shut_all token (drop (i + 1) ss)) (sym is) in
+    grind only (written_next ss i new fits, rest, turn, before, append_assoc)
+
+pub impl-Sessions-close-returns {𝓁} : impl-Sessions-close-returns-goal {𝓁}
+impl-Sessions-close-returns known other =
+    let token = known.args.token.now in
+    let all = known.loop-i.self-all in
+    let done : length all ≤ known.loop-i.i = grind in
+    let end : all ≡ shut_all token known.fields_of-self.all =
+          grind only
+            ( take_of_length-le all done
+            , ap (shut_all token) (drop_of_length-le all done)
+            , append-nil
+            , known.loop-i.invariant.0 ) in
+    ap (λ f. f other) known.end-self
+      ∙ ap (λ ss. pass ss other) end
+      ∙ closes token other known.fields_of-self.all
+      ∙ ap (closed token other) (sym (ap (λ f. f other) known.fields_of-self.is))
+
+pub impl-Sessions-close-loop-i-preserved {𝓁} : impl-Sessions-close-loop-i-preserved-goal {𝓁}
+impl-Sessions-close-loop-i-preserved known =
+    let token = known.args.token.now in
+    let ss = known.loop-i.self-all in
+    let i = known.loop-i.i in
+    let s = known.element-value.value in
+    let new = known.borrow-session.new in
+    let at : get_elem? ss i ≡ some s = grind in
+    let fits : i < length ss = at_bound ss i at in
+    let turned : new ≡ shut_one token s =
+          elim known.if-same_token.branch [ inl way ↦ grind_qf | inr way ↦ grind_qf ] in
+    let all : known.borrow-deref_mut.new ≡ set ss i new = grind in
+    rw (known.i.is, all)
+      ( closes-next token ss (shut_all token known.fields_of-self.all) i s new at turned known.loop-i.invariant.0
+      , rw (length-set ss i new) (omega fits) )
+
+-- ---------------------------------------------------------------- documents
+
+pub edit-invariant_of-store {𝓁} : edit-invariant_of-store-goal {𝓁}
+edit-invariant_of-store known =
+    let p = known.args.user.now in
+    let target = known.args.target in
+    let c = known.args.change.now in
+    let docs = known.fields_of-store.docs in
+    let next = known.fields_of-store.next in
+    let is : known.borrow-deref_mut.new ≡ saved p target c docs = grind in
+    record {
+      below = subst (Below next) (sym is) (saved_below p target c next docs known.invariant_of-store.below);
+      unique = subst Unique (sym is) (saved_unique p target c docs known.invariant_of-store.unique);
+    }
+
+pub edit-returns-clause-unique {𝓁} : edit-returns-clause-unique-goal {𝓁}
+edit-returns-clause-unique known =
+    let p = known.args.user.now in
+    let target = known.args.target in
+    let c = known.args.change.now in
+    let docs = known.fields_of-store.docs in
+    let is : known.borrow-deref_mut.new ≡ saved p target c docs = grind in
+    ( subst (λ s. Unique s.docs) (sym known.fields_of-store.is) known.invariant_of-store.unique
+    , subst (λ s. Unique s.docs) (sym known.end-store)
+        (subst Unique (sym is) (saved_unique p target c docs known.invariant_of-store.unique)) )
+
+pub impl-Store-add-invariant_of-self {𝓁} : impl-Store-add-invariant_of-self-goal {𝓁}
+impl-Store-add-invariant_of-self known =
+    let docs = known.fields_of-self.docs in
+    let next = known.fields_of-self.next in
+    let is = known.push.ensures.value in
+    let was = known.invariant_of-self in
+    record {
+      below = subst (Below (next + 1)) (sym is) (below_last next docs _ was.below refl);
+      unique = subst Unique (sym is) (unique_last next docs _ was.below was.unique refl);
+    }
+
+pub impl-Store-add-returns-clause-unique {𝓁} : impl-Store-add-returns-clause-unique-goal {𝓁}
+impl-Store-add-returns-clause-unique known =
+    let was = known.invariant_of-self in
+    subst (λ s. Unique s.docs) (sym known.end-self)
+      (subst Unique (sym known.push.ensures.value)
+        (unique_last known.fields_of-self.next known.fields_of-self.docs _ was.below was.unique refl))

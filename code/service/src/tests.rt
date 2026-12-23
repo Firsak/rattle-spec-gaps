@@ -1,0 +1,259 @@
+//! Expected answers, written out and not computed. The code is proved to meet the specs, so what these test is the specs.
+
+use super::*;
+use server::Role;
+
+const ACME: u32 = 1;
+const GLOBEX: u32 = 2;
+
+const ANN: [u8; 32] = [1; 32];
+const BOB: [u8; 32] = [2; 32];
+const EVE: [u8; 32] = [3; 32];
+/// Nobody has this one.
+const NOBODY: [u8; 32] = [9; 32];
+
+fn text(from: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for &byte in from {
+        out.push(byte);
+    }
+    out
+}
+
+/// Ann (10) and Bob (11) work at one company, and Eve (20) is an admin of another.
+fn people() -> Sessions {
+    let mut sessions = Sessions::new();
+    let _ = sessions.open(ANN, User { id: 10, tenant: ACME, role: Role::Member });
+    let _ = sessions.open(BOB, User { id: 11, tenant: ACME, role: Role::Member });
+    let _ = sessions.open(EVE, User { id: 20, tenant: GLOBEX, role: Role::Admin });
+    sessions
+}
+
+/// Whether the document at a place in the store has this id, title and body.
+fn at(store: &Store, place: usize, id: u32, title: &[u8], body: &[u8]) -> bool {
+    if place < store.docs.len() {
+        let doc = &store.docs[place];
+        return doc.id == id && doc.title == text(title) && doc.body == text(body);
+    }
+    false
+}
+
+fn draft(tenant: u32, owner: u32, shared: Vec<u32>, title: &[u8]) -> Draft {
+    Draft { tenant, owner, shared, title: text(title), body: text(b"merge"), note: text(b"fire Bob") }
+}
+
+/// Ann's plan, which she has shared with Bob, Eve's memo, and Ann's diary.
+fn papers() -> Store {
+    let mut store = Store::new();
+    let mut shared = Vec::new();
+    shared.push(11);
+    let _ = store.add(draft(ACME, 10, shared, b"plan"));
+    let _ = store.add(draft(GLOBEX, 20, Vec::new(), b"memo"));
+    let _ = store.add(draft(ACME, 10, Vec::new(), b"diary"));
+    store
+}
+
+/// 1 for a document, 0 for none, 5 for somebody who isn't signed in, and 9 for anything else.
+fn gets(sessions: &Sessions, token: &[u8; 32], id: u32) -> u8 {
+    match handle(sessions, &mut papers(), &mut Log::new(), token, &Request::Read(Req::Get(id))) {
+        Reply::NotSignedIn => 5,
+        Reply::Answer(Resp::Found(_)) => 1,
+        Reply::Answer(Resp::Missing) => 0,
+        _ => 9,
+    }
+}
+
+#[test]
+#[partial]
+fn a_token_says_who_asks() {
+    let sessions = people();
+    assert!(gets(&sessions, &ANN, 1) == 1);
+    assert!(gets(&sessions, &ANN, 3) == 1);
+    assert!(gets(&sessions, &BOB, 1) == 1);
+    assert!(gets(&sessions, &BOB, 3) == 0);
+    assert!(gets(&sessions, &EVE, 1) == 0);
+    assert!(gets(&sessions, &EVE, 2) == 1);
+}
+
+#[test]
+#[partial]
+fn a_wrong_token_opens_nothing() {
+    let sessions = people();
+    assert!(gets(&sessions, &NOBODY, 1) == 5);
+    // All but the last byte, and all but the first, are Ann's.
+    let mut near = ANN;
+    near[31] = 0;
+    assert!(gets(&sessions, &near, 1) == 5);
+    let mut near = ANN;
+    near[0] = 0;
+    assert!(gets(&sessions, &near, 1) == 5);
+    // Two errors that would cancel out if the differences were added up with an exclusive or.
+    let mut near = ANN;
+    near[4] = 0;
+    near[5] = 0;
+    assert!(gets(&sessions, &near, 1) == 5);
+}
+
+#[test]
+#[partial]
+fn a_closed_token_stays_closed() {
+    let mut sessions = people();
+    sessions.close(&ANN);
+    assert!(gets(&sessions, &ANN, 1) == 5);
+    assert!(gets(&sessions, &BOB, 1) == 1);
+    // Nobody gets it again, and neither does Ann.
+    assert!(!sessions.open(ANN, User { id: 20, tenant: GLOBEX, role: Role::Admin }));
+    assert!(gets(&sessions, &ANN, 2) == 5);
+}
+
+#[test]
+#[partial]
+fn a_token_in_use_is_not_given_to_another() {
+    let mut sessions = people();
+    assert!(!sessions.open(ANN, User { id: 20, tenant: GLOBEX, role: Role::Admin }));
+    assert!(gets(&sessions, &ANN, 1) == 1);
+    assert!(gets(&sessions, &ANN, 2) == 0);
+    assert!(sessions.open(NOBODY, User { id: 20, tenant: GLOBEX, role: Role::Admin }));
+    assert!(gets(&sessions, &NOBODY, 2) == 1);
+}
+
+#[test]
+#[partial]
+fn the_store_gives_the_ids() {
+    let mut store = papers();
+    assert!(store.docs.len() == 3);
+    assert!(at(&store, 0, 1, b"plan", b"merge") && at(&store, 1, 2, b"memo", b"merge") && at(&store, 2, 3, b"diary", b"merge"));
+    match store.add(draft(ACME, 11, Vec::new(), b"plan")) {
+        Some(id) => assert!(id == 4 && at(&store, 3, 4, b"plan", b"merge")),
+        None => assert!(false),
+    }
+    // The last number is never given, and nothing changes once the ids have run out.
+    let mut full = Store { docs: Vec::new(), next: u32::MAX };
+    assert!(full.add(draft(ACME, 11, Vec::new(), b"plan")).is_none());
+    assert!(full.docs.len() == 0 && full.next == u32::MAX);
+}
+
+fn saving(id: u32) -> Request {
+    Request::Save(id, Change { title: Some(text(b"new")), body: None })
+}
+
+/// What a save tells: 2 if it is done, 1 if they only read it, 0 if there is none, and 5 if they aren't signed in.
+fn saves(store: &mut Store, log: &mut Log, token: &[u8; 32], id: u32) -> u8 {
+    match handle(&people(), store, log, token, &saving(id)) {
+        Reply::NotSignedIn => 5,
+        Reply::Told(Outcome::Saved) => 2,
+        Reply::Told(Outcome::ReadOnly) => 1,
+        Reply::Told(Outcome::NotThere) => 0,
+        Reply::Answer(_) => 9,
+    }
+}
+
+#[test]
+#[partial]
+fn only_the_owner_saves() {
+    let mut store = papers();
+    let mut log = Log::new();
+    assert!(saves(&mut store, &mut log, &NOBODY, 1) == 5);
+    assert!(saves(&mut store, &mut log, &BOB, 1) == 1);
+    assert!(saves(&mut store, &mut log, &BOB, 3) == 0);
+    assert!(saves(&mut store, &mut log, &EVE, 1) == 0);
+    // There is no such document, and asking for it uses up no id.
+    assert!(saves(&mut store, &mut log, &ANN, 0) == 0);
+    assert!(store.next == 4);
+    assert!(at(&store, 0, 1, b"plan", b"merge") && at(&store, 1, 2, b"memo", b"merge") && at(&store, 2, 3, b"diary", b"merge"));
+    assert!(saves(&mut store, &mut log, &ANN, 1) == 2);
+    assert!(at(&store, 0, 1, b"new", b"merge") && at(&store, 1, 2, b"memo", b"merge") && at(&store, 2, 3, b"diary", b"merge"));
+}
+
+/// 1 for a read, 2 for a save, 0 for a stranger, and then who, where and the status.
+fn is(entry: Entry, kind: u8, who: u32, tenant: u32, status: u16) -> bool {
+    match entry {
+        Entry::Stranger => kind == 0,
+        Entry::Read(line) => kind == 1 && line.who == who && line.tenant == tenant && line.status == status,
+        Entry::Save(line) => kind == 2 && line.who == who && line.tenant == tenant && line.status == status,
+    }
+}
+
+#[test]
+#[partial]
+fn each_request_leaves_one_line() {
+    let sessions = people();
+    let mut store = papers();
+    let mut log = Log::new();
+    let _ = handle(&sessions, &mut store, &mut log, &BOB, &Request::Read(Req::Get(1)));
+    let _ = handle(&sessions, &mut store, &mut log, &NOBODY, &Request::Read(Req::Get(1)));
+    let _ = handle(&sessions, &mut store, &mut log, &EVE, &Request::Read(Req::Get(1)));
+    let _ = handle(&sessions, &mut store, &mut log, &BOB, &saving(1));
+    let _ = handle(&sessions, &mut store, &mut log, &ANN, &saving(1));
+    let _ = handle(&sessions, &mut store, &mut log, &EVE, &saving(1));
+    let _ = handle(&sessions, &mut store, &mut log, &NOBODY, &saving(1));
+    let lines = log.lines();
+    assert!(lines.len() == 7);
+    assert!(is(lines[0], 1, 11, ACME, 200));
+    assert!(is(lines[1], 0, 0, 0, 0));
+    assert!(is(lines[2], 1, 20, GLOBEX, 404));
+    assert!(is(lines[3], 2, 11, ACME, 403));
+    assert!(is(lines[4], 2, 10, ACME, 200));
+    assert!(is(lines[5], 2, 20, GLOBEX, 404));
+    assert!(is(lines[6], 0, 0, 0, 0));
+    if let Entry::Save(line) = lines[4] {
+        assert!(line.target == 1);
+    }
+}
+
+#[test]
+#[partial]
+fn at_the_start_there_is_nothing() {
+    let sessions = Sessions::new();
+    assert!(gets(&sessions, &ANN, 1) == 5);
+    assert!(gets(&sessions, &[0; 32], 1) == 5);
+    assert!(gets(&sessions, &[255; 32], 1) == 5);
+    let store = Store::new();
+    assert!(store.docs.len() == 0 && store.next == 1);
+    assert!(Log::new().lines().len() == 0);
+}
+
+/// How many documents a search finds, or 99 if the answer is of another kind.
+fn finds(store: &mut Store, token: &[u8; 32], words: Option<Vec<u8>>) -> usize {
+    match handle(&people(), store, &mut Log::new(), token, &Request::Read(Req::Search(words))) {
+        Reply::Answer(Resp::Listing(items, count)) => if items.len() == count { count } else { 99 },
+        _ => 99,
+    }
+}
+
+#[test]
+#[partial]
+fn a_search_finds_what_the_caller_reads() {
+    let mut store = papers();
+    assert!(finds(&mut store, &ANN, None) == 2);
+    assert!(finds(&mut store, &BOB, None) == 1);
+    assert!(finds(&mut store, &EVE, None) == 1);
+    assert!(finds(&mut store, &ANN, Some(text(b"plan"))) == 1);
+    assert!(finds(&mut store, &BOB, Some(text(b"diary"))) == 0);
+    assert!(finds(&mut store, &ANN, Some(text(b"fire Bob"))) == 0);
+    assert!(finds(&mut store, &NOBODY, None) == 99);
+    // Searching changes nothing.
+    assert!(store.docs.len() == 3 && store.next == 4);
+    assert!(at(&store, 0, 1, b"plan", b"merge") && at(&store, 1, 2, b"memo", b"merge") && at(&store, 2, 3, b"diary", b"merge"));
+}
+
+/// The id of the first document that a search lists, or 0.
+fn first(store: &mut Store, token: &[u8; 32]) -> u32 {
+    match handle(&people(), store, &mut Log::new(), token, &Request::Read(Req::Search(None))) {
+        Reply::Answer(Resp::Listing(items, _)) => if items.len() > 0 { items[0].id } else { 0 },
+        _ => 0,
+    }
+}
+
+#[test]
+#[partial]
+fn a_search_does_not_depend_on_what_is_hidden() {
+    let mut store = papers();
+    // The diary comes before the plan.
+    assert!(first(&mut store, &ANN) == 3);
+    for _ in 0..150 {
+        let _ = store.add(draft(GLOBEX, 20, Vec::new(), b"memo"));
+    }
+    assert!(first(&mut store, &ANN) == 3);
+    assert!(finds(&mut store, &ANN, None) == 2);
+}

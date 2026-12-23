@@ -1,0 +1,142 @@
+-- The specifications, as propositions about a server. No proofs here: this file is what a reviewer reads.
+-- `pol` is the policy that the system claims to follow.
+from Prim.Native.Nat use ℕ
+from overlay.Model use Doc, In, Meta, Unique, User, admin, contains, member, meta
+from overlay.Policy use Rule, can_read, can_see_note
+from overlay.Server use Item, Key, Patch, Req, Resp, Server, denied, found, get, item, listing, missing
+from overlay.View use Visible, view
+from std.Bool use false, true
+from std.List use List, [], map, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Option use some
+from std.Path use ◌≡◌
+
+-- ---------------------------------------------------------------- one run, one answer
+
+abbrev pub ids : Resp → List ℕ
+ids (found v) = [ v.id ]
+ids (listing xs n) = map (λ x. x.id) xs
+ids missing = []
+ids denied = []
+
+-- W1. Each document that is returned belongs to the caller's tenant. It does not mention the policy.
+abbrev pub W1 : Server → Type 0
+W1 s = (p : User) (db : List Doc) (r : Req) (i : ℕ) → In i (ids (s.respond p db r))
+    → (d : Doc) × In d db × (d.id ≡ i) × (d.tenant ≡ p.tenant)
+
+-- W2. Each id that is returned is in the caller's view.
+abbrev pub W2 : List Rule → Server → Type 0
+W2 pol s = (p : User) (db : List Doc) (r : Req) (i : ℕ) → In i (ids (s.respond p db r))
+    → In i (map (λ v. v.id) (view pol p db))
+
+-- W3. Each field that is returned is as the caller's view has it. It says nothing of `total` or of order.
+abbrev pub agrees : Resp → List Visible → Type 0
+agrees (found x) v = In x v
+agrees (listing xs n) v = (i : Item) → In i xs → (x : Visible) × In x v × (item x ≡ i)
+agrees missing v = Unit {0}
+agrees denied v = Unit {0}
+
+abbrev pub W3 : List Rule → Server → Type 0
+W3 pol s = (p : User) (db : List Doc) (r : Req) → agrees (s.respond p db r) (view pol p db)
+
+-- ---------------------------------------------------------------- two runs: noninterference
+
+-- NI. If two databases look the same to the caller, so do the answers.
+abbrev pub NI : List Rule → Server → Type 0
+NI pol s = (p : User) (db db' : List Doc) (r : Req) → view pol p db ≡ view pol p db'
+    → s.respond p db r ≡ s.respond p db' r
+
+-- NIw. The same claim with a lazy choice of worlds: only titles of unreadable documents differ.
+abbrev pub TitlesVary : List Rule → User → List Doc → List Doc → Type 0
+TitlesVary pol p [] [] = Unit {0}
+TitlesVary pol p [] (e ∷ es) = ⊥
+TitlesVary pol p (d ∷ ds) [] = ⊥
+TitlesVary pol p (d ∷ ds) (e ∷ es) =
+    ((d ≡ e) ⊎ ((can_read pol p (meta d) ≡ false) × (e ≡ record d { title = e.title })))
+        × TitlesVary pol p ds es
+
+abbrev pub NIw : List Rule → Server → Type 0
+NIw pol s = (p : User) (db db' : List Doc) (r : Req) → TitlesVary pol p db db'
+    → s.respond p db r ≡ s.respond p db' r
+
+-- NIl. The log is an output too, and its reader may know metadata only.
+abbrev pub NIl : Server → Type 0
+NIl s = (p : User) (db db' : List Doc) (r : Req) → map meta db ≡ map meta db'
+    → s.line p r (s.respond p db r) ≡ s.line p r (s.respond p db' r)
+
+-- ---------------------------------------------------------------- many requests: the cache
+
+-- One earlier request: who asked, what, and at which epoch of the database.
+pub record Event : Type 0 where
+  pub who : User
+  pub what : Req
+  pub epoch : ℕ
+
+-- What the server would compute now, with no cache.
+abbrev pub fresh : Server → (ℕ → List Doc) → ℕ → User → Req → Resp
+fresh s w now p r = s.respond p (w now) r
+
+-- `a` was computed for an earlier request that is filed under the same key and has the same text.
+abbrev pub Cached : Server → (ℕ → List Doc) → List Event → Key → Req → Resp → Type 0
+Cached s w [] k r a = ⊥
+Cached s w (e ∷ es) k r a =
+    ((s.key e.who e.epoch ≡ k) × (e.what ≡ r) × (a ≡ fresh s w e.epoch e.who r)) ⊎ Cached s w es k r a
+
+-- The answers that the server may give after `past`, where `w n` is the database at epoch `n`: the fresh one, or a
+-- cached one. An entry may be evicted at any time, so this is a relation and not a function.
+abbrev pub Answers : Server → (ℕ → List Doc) → List Event → ℕ → User → Req → Resp → Type 0
+Answers s w past now p r a = (a ≡ fresh s w now p r) ⊎ Cached s w past (s.key p now) r a
+
+-- NIm. NI after other people's requests, over a database that does not change: whatever the caller may be told in one
+-- world, they may be told in the other.
+abbrev pub NIm : List Rule → Server → Type 0
+NIm pol s = (past : List Event) (p : User) (db db' : List Doc) (r : Req) (a : Resp)
+    → view pol p db ≡ view pol p db'
+    → Answers s (λ _. db) past 0 p r a → Answers s (λ _. db') past 0 p r a
+
+-- FRESH. Over a database that does change, each answer is about the database as it is now. The Python version has no such
+-- specification. It is what `ensures { result ≡ respond req (view POLICY who db.now) }` says.
+abbrev pub FRESH : Server → Type 0
+FRESH s = (w : ℕ → List Doc) (past : List Event) (now : ℕ) (p : User) (r : Req) (a : Resp)
+    → Answers s w past now p r a → a ≡ fresh s w now p r
+
+-- ---------------------------------------------------------------- writes
+
+-- MA. A PATCH changes at most the title and the body, and only of the caller's own document that it names.
+abbrev pub MA : Server → Type 0
+MA s = (p : User) (target : ℕ) (c : Patch) (d : Doc)
+    → (s.patch p target c d ≡ d)
+        ⊎ ((d.owner ≡ p.id)
+            × (d.id ≡ target)
+            × (s.patch p target c d
+                ≡ record d { title = (s.patch p target c d).title; body = (s.patch p target c d).body }))
+
+-- NIp. Where the new text comes from. `p` writes and `q` looks: if two databases look the same to `q`, they still do
+-- after the same PATCH. MA allows a new title and does not ask what it is made of; see twin S23.
+abbrev pub NIp : List Rule → Server → Type 0
+NIp pol s = (p q : User) (target : ℕ) (c : Patch) (db db' : List Doc) → view pol q db ≡ view pol q db'
+    → view pol q (map (s.patch p target c) db) ≡ view pol q (map (s.patch p target c) db')
+
+-- ---------------------------------------------------------------- usefulness
+
+-- WIT. Owners read their documents, and a tenant's admins read its notes. A server that denies everything is refused.
+-- The hypotheses are part of the claim: ids are unique, and an owner is in the document's tenant.
+pub record WIT (s : Server) : Type 0 where
+  pub owner_reads : (p : User) (db : List Doc) (d : Doc) → Unique db → In d db
+      → d.owner ≡ p.id → d.tenant ≡ p.tenant
+      → (v : Visible) × (s.respond p db (get d.id) ≡ found v) × (v.body ≡ d.body)
+  pub admin_reads : (p : User) (db : List Doc) (d : Doc) → Unique db → In d db
+      → p.role ≡ admin → d.tenant ≡ p.tenant
+      → (v : Visible) × (s.respond p db (get d.id) ≡ found v) × (v.note ≡ some d.note)
+
+-- ---------------------------------------------------------------- the policy itself
+
+-- STP. What the policy is meant to say, written with no reference to its rules. No code appears.
+pub record STP (pol : List Rule) : Type 0 where
+  pub tenants_apart : (p : User) (m : Meta) → can_read pol p m ≡ true → m.tenant ≡ p.tenant
+  pub notes_for_admins : (p : User) (m : Meta) → p.role ≡ member → can_see_note pol p m ≡ false
+  pub owner_reads : (p : User) (m : Meta) → m.owner ≡ p.id → m.tenant ≡ p.tenant → can_read pol p m ≡ true
+  pub members_need_a_share : (p : User) (m : Meta) → p.role ≡ member → can_read pol p m ≡ true
+      → (m.owner ≡ p.id) ⊎ (contains p.id m.shared ≡ true)
+  pub admins_see_notes : (p : User) (m : Meta) → p.role ≡ admin → m.tenant ≡ p.tenant
+      → can_see_note pol p m ≡ true

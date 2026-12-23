@@ -1,0 +1,106 @@
+//! What whoever runs the service may rely on. Each function here calls the service's own, and its contract is about that
+//! code. A contract speaks of what a token opens, of the policy in formal/ and of the types, and not of the service's
+//! specs.
+//!
+//! There is one for each public function of the service, and it is meant to say all that the function does: what it
+//! returns and what becomes of everything that it may change. That matters, since a hole goes where nothing is said. What
+//! no contract sees, such as time, stays open. Nor does any of these know what else is public: a new function, trait or
+//! file would be a way in that nothing is said of, and only tools/lint.py looks for those.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use server::User;
+use service::{handle, Draft, Entry, Log, Reply, Request, Sessions, Store};
+
+/// At the start nobody is signed in, there are no documents, and the log is empty.
+pub fn start() -> (Sessions, Store, Log)
+    ensures nobody { (t : _) → result.0 t ≡ specs.Unknown }
+    ensures nothing { (result.1.docs ≡ []) × (result.1.next ≡ 1) }
+    ensures silent { result.2 ≡ [] }
+{
+    (Sessions::new(), Store::new(), Log::new())
+}
+
+/// What a request does: see `Right`. It never uses up an id, and it leaves one line, which says whom the token stands
+/// for, what they asked without any text, and the status of the reply that they got.
+pub fn ask(sessions: &Sessions, store: &mut Store, log: &mut Log, token: &[u8; 32], request: &Request) -> Reply
+    ensures right { specs.Right (sessions.now token.now) request.now store.old.docs store.new.docs result }
+    ensures next { store.new.next ≡ store.old.next }
+    ensures line { log.new ≡ log.old ++ [ specs.line_for (sessions.now token.now) request.now result ] }
+{
+    handle(sessions, store, log, token, request)
+}
+
+/// Noninterference, from the token to the reply. If two databases differ only in what the caller may not see, or in how
+/// much of that there is, then the replies are equal, and so are the lines in the log. To a stranger, any two databases
+/// are alike. Who else is signed in makes no difference either.
+/// And whoever asks for whatever, two databases that look alike to somebody go on looking alike to them.
+pub fn ask_twice(
+    sessions: &Sessions,
+    others: &Sessions,
+    one: &mut Store,
+    other: &mut Store,
+    first: &mut Log,
+    second: &mut Log,
+    token: &[u8; 32],
+    request: &Request,
+) -> (Reply, Reply)
+    ensures quiet {
+        sessions.now token.now ≡ others.now token.now
+            → specs.AlikeTo (sessions.now token.now) one.old.docs other.old.docs
+            → result.0 ≡ result.1
+    }
+    ensures quiet_log {
+        sessions.now token.now ≡ others.now token.now
+            → specs.AlikeTo (sessions.now token.now) one.old.docs other.old.docs
+            → specs.SameLine first.old first.new second.old second.new
+    }
+    ensures still {
+        sessions.now token.now ≡ others.now token.now
+            → (q : _) → specs.Alike q one.old.docs other.old.docs → specs.Alike q one.new.docs other.new.docs
+    }
+{
+    (handle(sessions, one, first, token, request), handle(others, other, second, token, request))
+}
+
+/// A token that nobody has had stands for the person from here on. Any other is refused, and nothing changes: neither for
+/// whoever has it, nor for one that was closed. So a closed token is nobody's for good.
+pub fn sign_in(sessions: &mut Sessions, token: [u8; 32], user: User) -> bool
+    ensures works { sessions.old token ≡ specs.Unknown → (result ≡ true) × (sessions.new token ≡ specs.Open user) }
+    ensures refuses { sessions.old token ≢ specs.Unknown → (result ≡ false) × (sessions.new token ≡ sessions.old token) }
+    ensures others { (t : _) → t ≢ token → sessions.new t ≡ sessions.old t }
+{
+    Sessions::open(sessions, token, user)
+}
+
+/// From here on the token opens nothing, and nobody else's session is touched.
+pub fn sign_out(sessions: &mut Sessions, token: &[u8; 32])
+    ensures works { sessions.old token.now ≢ specs.Unknown → sessions.new token.now ≡ specs.Closed }
+    ensures nothing { sessions.old token.now ≡ specs.Unknown → sessions.new token.now ≡ specs.Unknown }
+    ensures others { (t : _) → t ≢ token.now → sessions.new t ≡ sessions.old t }
+{
+    Sessions::close(sessions, token)
+}
+
+/// The store adds the document as it is given, behind the others, under the next number. No other has that id. Once the
+/// numbers have run out, nothing changes.
+pub fn add(store: &mut Store, draft: Draft) -> Option<u32>
+    ensures works { store.old.next < 4294967295 → result ≡ Some store.old.next }
+    ensures full { 4294967295 ≤ store.old.next → (result ≡ None) × (store.new ≡ store.old) }
+    ensures stored {
+        (i : _) → result ≡ Some i
+            → (store.new.docs ≡ store.old.docs ++ [ specs.numbered i draft ]) × (store.new.next ≡ i + 1)
+    }
+    ensures new { (i : _) → result ≡ Some i → specs.Nobodys i store.old.docs }
+    ensures unique { specs.Unique store.new.docs }
+{
+    Store::add(store, draft)
+}
+
+/// The operator sees the whole log.
+pub fn lines(log: &Log) -> &[Entry]
+    ensures { result.now ≡ log.now }
+{
+    Log::lines(log)
+}

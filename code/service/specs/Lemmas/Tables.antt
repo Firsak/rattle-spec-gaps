@@ -1,0 +1,155 @@
+-- The table of sessions and the table of documents: what closing, adding and saving do to them.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.server.specs use edited, may_edit, saved, saved_one
+from Rattle.server.types use Change, Doc, User
+from Rattle.service.specs use Below, Unique, closed, has_id, is_unknown, opened, opens, pass, same, shut
+from Rattle.service.types use Closed, Open, Pass, Session, Unknown
+from native.Bits use bit_or-eq-zero_iff, bit_xor-eq-zero_iff
+from RattleGenerated.Prelude use bit_or, bit_xor
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, false≢true, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---------------------------------------------------------------- tokens
+
+pub same_itself : (a : List ℕ) → same a a ≡ true
+same_itself [] = refl
+same_itself (x ∷ xs) = grind_qf (same_itself xs)
+
+pub same_is : (a b : List ℕ) → same a b ≡ true → a ≡ b
+same_is [] [] h = refl
+same_is [] (y ∷ ys) h = absurd (false≢true h)
+same_is (x ∷ xs) [] h = absurd (false≢true h)
+same_is (x ∷ xs) (y ∷ ys) h =
+    let head : x ≡ y = grind_qf only (h) in
+    let rest : xs ≡ ys = same_is xs ys (grind_qf only (h)) in
+    rw (head, rest) refl
+
+-- One step of the comparison that never stops early.
+pub adds_up : (d x y : ℕ) → eqb (bit_or d (bit_xor x y)) 0 ≡ (eqb d 0 && eqb x y)
+adds_up d x y = go (eqb (bit_or d (bit_xor x y)) 0) (eqb d 0 && eqb x y) refl refl
+  where
+    go : (a b : Bool) → eqb (bit_or d (bit_xor x y)) 0 ≡ a → (eqb d 0 && eqb x y) ≡ b → a ≡ b
+    go true true ha hb = refl
+    go false false ha hb = refl
+    go true false ha hb =
+        let both = (bit_or-eq-zero_iff d (bit_xor x y)).0 (grind only (ha)) in
+        let equal = (bit_xor-eq-zero_iff x y).0 both.1 in
+        absurd (grind only (both.0, equal, hb))
+    go false true ha hb =
+        let nothing : d ≡ 0 = grind only (hb) in
+        let equal : x ≡ y = grind only (hb) in
+        let zero = (bit_or-eq-zero_iff d (bit_xor x y)).1 (nothing, (bit_xor-eq-zero_iff x y).1 equal) in
+        absurd (grind only (zero, ha))
+
+-- ---------------------------------------------------------------- sessions
+
+abbrev pub shut_one : List ℕ → Session → Session
+shut_one token s = cond (same s.token token) (record { token = s.token; user = none }) s
+
+abbrev pub shut_all : List ℕ → List Session → List Session
+shut_all token [] = []
+shut_all token (s ∷ ss) = shut_one token s ∷ shut_all token ss
+
+-- After closing, a token opens what the contract says.
+pub closes : (token other : List ℕ) (ss : List Session)
+    → pass (shut_all token ss) other ≡ closed token other (pass ss other)
+closes token other [] = go (same token other)
+  where
+    go : (b : Bool) → Unknown ≡ cond b (shut Unknown) Unknown
+    go true = refl
+    go false = refl
+closes token other (s ∷ ss) =
+    go (same s.token token) (same s.token other) (same token other) refl refl refl s.user refl (closes token other ss)
+  where
+    go : (here it both : Bool) → same s.token token ≡ here → same s.token other ≡ it → same token other ≡ both
+        → (u : Option User) → s.user ≡ u
+        → pass (shut_all token ss) other ≡ cond both (shut (pass ss other)) (pass ss other)
+        → cond (same (cond here (record { token = s.token; user = none }) s).token other)
+              (opens (cond here (record { token = s.token; user = none }) s).user) (pass (shut_all token ss) other)
+            ≡ cond both (shut (cond it (opens s.user) (pass ss other))) (cond it (opens s.user) (pass ss other))
+    go true true true h i b none e rest = rw (i, e) refl
+    go true true true h i b (some p) e rest = rw (i, e) refl
+    go true true false h i b u e rest =
+        absurd (false≢true (sym b ∙ ap (λ t. same t other) (sym (same_is s.token token h)) ∙ i))
+    go true false both h i b u e rest = rw i rest
+    go false true true h i b u e rest =
+        let one : s.token ≡ token = same_is s.token other i ∙ sym (same_is token other b) in
+        absurd (false≢true (sym h ∙ ap (λ t. same t token) one ∙ same_itself token))
+    go false true false h i b u e rest = rw i refl
+    go false false both h i b u e rest = rw i rest
+
+-- A session that is added at the end opens its own token, if nothing did before.
+pub opens_last : (token other : List ℕ) (p : User) (ss : List Session) → pass ss token ≡ Unknown
+    → pass (ss ++ [ record { token = token; user = some p } ]) other ≡ cond (same token other) (Open p) (pass ss other)
+opens_last token other p [] free = refl
+opens_last token other p (s ∷ ss) free =
+    go (same s.token token) refl s.user refl (λ rest. opens_last token other p ss rest)
+  where
+    ends : pass ss token ≡ Unknown → same s.token token ≡ false → (it both : Bool)
+        → same s.token other ≡ it → same token other ≡ both
+        → pass (ss ++ [ record { token = token; user = some p } ]) other ≡ cond both (Open p) (pass ss other)
+        → cond it (opens s.user) (pass (ss ++ [ record { token = token; user = some p } ]) other)
+            ≡ cond both (Open p) (cond it (opens s.user) (pass ss other))
+    ends rest h true true i b more =
+        let one : s.token ≡ token = same_is s.token other i ∙ sym (same_is token other b) in
+        absurd (false≢true (sym h ∙ ap (λ t. same t token) one ∙ same_itself token))
+    ends rest h true false i b more = refl
+    ends rest h false both i b more = more
+    go : (here : Bool) → same s.token token ≡ here → (u : Option User) → s.user ≡ u
+        → (pass ss token ≡ Unknown
+              → pass (ss ++ [ record { token = token; user = some p } ]) other ≡ cond (same token other) (Open p) (pass ss other))
+        → cond (same s.token other) (opens s.user) (pass (ss ++ [ record { token = token; user = some p } ]) other)
+            ≡ cond (same token other) (Open p) (cond (same s.token other) (opens s.user) (pass ss other))
+    go true h none e more = absurd (grind_qf only (free, h, e))
+    go true h (some q) e more = absurd (grind_qf only (free, h, e))
+    go false h u e more =
+        let rest : pass ss token ≡ Unknown = grind_qf only (free, h) in
+        ends rest h (same s.token other) (same token other) refl refl (more rest)
+
+-- ---------------------------------------------------------------- documents
+
+-- A save changes no id.
+one_id : (p : User) (target : ℕ) (c : Change) (d : Doc) → (saved_one p target c d).id ≡ d.id
+one_id p target c d = go (may_edit p target d)
+  where
+    go : (b : Bool) → (cond b (edited c d) d).id ≡ d.id
+    go true = refl
+    go false = refl
+
+pub same_ids : (p : User) (target : ℕ) (c : Change) (i : ℕ) (ds : List Doc)
+    → has_id i (saved p target c ds) ≡ has_id i ds
+same_ids p target c i [] = refl
+same_ids p target c i (d ∷ ds) = rw (one_id p target c d, same_ids p target c i ds) refl
+
+pub saved_unique : (p : User) (target : ℕ) (c : Change) (ds : List Doc) → Unique ds → Unique (saved p target c ds)
+saved_unique p target c [] h = h
+saved_unique p target c (d ∷ ds) h =
+    ( ap (λ i. has_id i (saved p target c ds)) (one_id p target c d) ∙ same_ids p target c d.id ds ∙ h.0
+    , saved_unique p target c ds h.1 )
+
+pub saved_below : (p : User) (target : ℕ) (c : Change) (n : ℕ) (ds : List Doc) → Below n ds → Below n (saved p target c ds)
+saved_below p target c n [] h = h
+saved_below p target c n (d ∷ ds) h = (rw (one_id p target c d) h.0, saved_below p target c n ds h.1)
+
+-- A number above every id is no id.
+pub above_is_new : (n : ℕ) (ds : List Doc) → Below n ds → has_id n ds ≡ false
+above_is_new n [] h = refl
+above_is_new n (d ∷ ds) h = grind only (h.0, above_is_new n ds h.1)
+
+pub last_id : (i : ℕ) (ds : List Doc) (d : Doc) → has_id i (ds ++ [ d ]) ≡ (has_id i ds || eqb d.id i)
+last_id i [] d = grind_qf
+last_id i (e ∷ ds) d = grind_qf (last_id i ds d)
+
+pub below_last : (n : ℕ) (ds : List Doc) (d : Doc) → Below n ds → d.id ≡ n → Below (n + 1) (ds ++ [ d ])
+below_last n [] d h is = (omega (is), tt)
+below_last n (e ∷ ds) d h is = (omega (h.0), below_last n ds d h.1 is)
+
+pub unique_last : (n : ℕ) (ds : List Doc) (d : Doc) → Below n ds → Unique ds → d.id ≡ n → Unique (ds ++ [ d ])
+unique_last n [] d low h is = (refl, tt)
+unique_last n (e ∷ ds) d low h is =
+    ( last_id e.id ds d ∙ grind only (h.0, low.0, is)
+    , unique_last n ds d low.1 h.1 is )

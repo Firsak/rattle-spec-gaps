@@ -1,0 +1,40 @@
+-- What each loop keeps true, and why it ends.
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌-◌, ◌≤◌
+from Rattle.service.crate.given use impl-Sessions-close-given, impl-Sessions-find-given, same_token-given
+from Rattle.service.specs use pass, same
+from Rattle.service.specs.Lemmas.Tables use shut_all
+from native.Bool use eqb
+from native.List use drop, length, take
+from std.Bool use ◌&&◌
+from std.List use ◌++◌
+from std.Path use ◌≡◌
+
+-- `diff` is 0 as long as the bytes so far are equal.
+abbrev pub same_token {𝓁} : same_token-given {𝓁, _}
+same_token = record {
+  loop-i = λ now.
+    ((eqb now.diff 0 && same (drop now.i now.a.now) (drop now.i now.b.now)) ≡ same now.a.now now.b.now)
+        × (now.i ≤ 32);
+  loop-i-measure = λ now. 32 - now.i;
+}
+
+abbrev pub impl-Sessions-find {𝓁} : impl-Sessions-find-given {𝓁, _}
+impl-Sessions-find = record {
+  loop-left = λ now.
+    (now.pass ≡ pass (drop now.left now.fields_of-self.all) now.token.now)
+        × (now.left ≤ length now.fields_of-self.all);
+  loop-left-measure = λ now. now.left;
+}
+
+-- What lies before `i` is closed where it should be, and what lies after it is as it was.
+abbrev pub impl-Sessions-close {𝓁} : impl-Sessions-close-given {𝓁, _}
+impl-Sessions-close = record {
+  loop-i = λ now.
+    (take now.i now.fields_of-self.all ++ shut_all now.token.now (drop now.i now.fields_of-self.all)
+          ≡ shut_all now.token.now now.fields_of-self-initial.all)
+        × (now.i ≤ length now.fields_of-self.all);
+  loop-i-measure = λ now. length now.fields_of-self.all - now.i;
+}

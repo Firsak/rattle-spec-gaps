@@ -1,0 +1,76 @@
+-- What each loop keeps true, and why it ends.
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌-◌, ◌≤◌
+from Rattle.server.crate.given use at_most-given, contains-given, copy-given, get-given, insert-given, same-given, save-given, search-given
+use Rattle.server.specs as specs
+from native.List use drop, length, take
+from std.Bool use ◌||◌
+from std.List use ◌++◌
+from std.Path use ◌≡◌
+
+abbrev pub get {𝓁} : get-given {𝓁, _}
+get = record {
+  loop-doc = λ now.
+    specs.lookup now.id (specs.view now.caller.now now.doc-iterator)
+        ≡ specs.lookup now.id (specs.view now.caller.now now.db.now);
+}
+
+abbrev pub search {𝓁} : search-given {𝓁, _}
+search = record {
+  loop-left = λ now.
+    (now.items ≡ specs.sort (specs.found now.query.now (specs.view now.caller.now (drop now.left now.db.now))))
+        × (now.left ≤ length now.db.now);
+  loop-left-measure = λ now. now.left;
+}
+
+abbrev pub insert {𝓁} : insert-given {𝓁, _}
+insert = record {
+  loop-place = λ now.
+    (take now.place now.items.old ++ specs.insert now.item (drop now.place now.items.old)
+          ≡ specs.insert now.item now.items.old)
+        × (now.items.old ≡ now.args.items.old)
+        × (now.place ≤ length now.items.old);
+  loop-place-measure = λ now. length now.items - now.place;
+}
+
+abbrev pub contains {𝓁} : contains-given {𝓁, _}
+contains = record {
+  loop-member = λ now. specs.contains now.id now.member-iterator ≡ specs.contains now.id now.list.now;
+}
+
+abbrev pub copy {𝓁} : copy-given {𝓁, _}
+copy = record { loop-byte = λ now. now.out ++ now.byte-iterator ≡ now.bytes.now }
+
+abbrev pub same {𝓁} : same-given {𝓁, _}
+same = record {
+  loop-i = λ now.
+    (specs.same (drop now.i now.a.now) (drop now.i now.b.now) ≡ specs.same now.a.now now.b.now)
+        × (now.i ≤ length now.a.now)
+        × (now.i ≤ length now.b.now);
+  loop-i-measure = λ now. length now.a - now.i;
+}
+
+abbrev pub at_most {𝓁} : at_most-given {𝓁, _}
+at_most = record {
+  loop-i = λ now.
+    (specs.at_most (drop now.i now.a.now) (drop now.i now.b.now) ≡ specs.at_most now.a.now now.b.now)
+        × (now.i ≤ length now.b.now);
+  loop-i-measure = λ now. length now.a - now.i;
+}
+
+-- What lies before `i` is saved, and what lies after it is as it was. The flags cover what lies before.
+abbrev pub save {𝓁} : save-given {𝓁, _}
+save = record {
+  loop-i = λ now.
+    (take now.i now.db.old ++ specs.saved now.caller.now now.target now.change.now (drop now.i now.db.old)
+          ≡ specs.saved now.caller.now now.target now.change.now now.args.db.old)
+        × (drop now.i now.db.old ≡ drop now.i now.args.db.old)
+        × ((now.owned || specs.owns now.caller.now now.target (specs.view now.caller.now (drop now.i now.args.db.old)))
+              ≡ specs.owns now.caller.now now.target (specs.view now.caller.now now.args.db.old))
+        × ((now.seen || specs.sees now.target (specs.view now.caller.now (drop now.i now.args.db.old)))
+              ≡ specs.sees now.target (specs.view now.caller.now now.args.db.old))
+        × (now.i ≤ length now.db.old);
+  loop-i-measure = λ now. length now.db - now.i;
+}

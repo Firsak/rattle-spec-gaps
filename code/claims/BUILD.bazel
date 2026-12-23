@@ -1,0 +1,11 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "claims",
+    logic = "//code:logic",
+    visibility = ["//code:__subpackages__"],
+    deps = [
+        "//code/server",
+        "@rattle//library/std",
+    ],
+)

@@ -1,0 +1,16 @@
+// U21 as it was reported, in plain Rattle, where `n as u16` is a goal: that `n` fits.
+use std::sync::atomic::{AtomicU32, Ordering};
+
+static SEED: AtomicU32 = AtomicU32::new(0);
+
+pub fn max(a: u32, b: u32) -> u32 { (a as u16).max(b as u16) as u32 }
+pub fn min(a: u32, b: u32) -> u32 { (a as u16).min(b as u16) as u32 }
+pub fn mid(a: u32, b: u32) -> u32 { (a as u16).midpoint(b as u16) as u32 }
+pub fn diff(a: u32, b: u32) -> u32 { (a as u16).abs_diff(b as u16) as u32 }
+
+#[unconfined]
+fn main() {
+    SEED.store(65536, Ordering::Relaxed);
+    let a = SEED.load(Ordering::Relaxed);
+    println!("{} {} {} {}", max(a, 1), min(a, 1), mid(a, 0), diff(a, 1));
+}

@@ -1,0 +1,248 @@
+-- From the service's specs to what is claimed here. A service with other specs has to break one of these.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.claims.specs use Alike, Hidden, Reads
+use Rattle.claims.specs as claims
+from Rattle.claims.specs.Lemmas.Facts use alike_views, gets, lists, reads_same, seen_same, text_after
+from Rattle.server.specs.Lemmas.Meaning use
+    not_saved_not_changed, read_only_means_seen, same_view_same_after, view_sound
+from Rattle.server.specs use answer, edited, may_edit, may_read, outcome, owns, saved, saved_one, sees, view
+use Rattle.server.specs as server_specs
+from Rattle.server.types use
+    Change, Doc, Found, Get, Listing, Missing, NotThere, Outcome, ReadOnly, Req, Resp, Saved, Search, User
+from Rattle.service.specs use Shelf, added, after, closed, entry, has_id, has_room, id_for, is_unknown, opened, reply, same
+use Rattle.service.specs as specs
+from Rattle.service.specs.Lemmas.Meaning use OneChanged, none_there, same_view_same_reply
+from Rattle.service.specs.Lemmas.Tables use last_id, same_is, same_itself
+from Rattle.service.types use Closed, Draft, Entry, Open, Pass, Read, Request, Stranger, Told, Unknown
+use Rattle.service.types as types
+from Rattle.service_claims.specs use AlikeTo, Nobodys, Right, SaveRight, Theirs, Unique, asked, line_for, numbered, status, written
+from native.Bool use eqb
+from overlay.Docs use docs
+from overlay.Model use In
+from overlay.Policy use can_read, can_see_note
+from std.Bool use Bool, cond, false, false≢true, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---------------------------------------------------------------- what two alike databases give
+
+pub alike_replies : (it : Pass) (one other : List Doc) (r : Request) → AlikeTo it one other
+    → (reply it one r ≡ reply it other r) × (entry it one r ≡ entry it other r)
+alike_replies Unknown one other r h = (refl, refl)
+alike_replies Closed one other r h = (refl, refl)
+alike_replies (Open p) one other r h = same_view_same_reply p one other r (alike_views p one other h)
+
+pub alike_after : (q : User) (it : Pass) (one other : Shelf) (r : Request) → Alike q one.docs other.docs
+    → Alike q (after it one r).docs (after it other r).docs
+alike_after q Unknown one other r h = h
+alike_after q Closed one other r h = h
+alike_after q (Open p) one other (types.Request.Read r) h = h
+alike_after q (Open p) one other (types.Request.Save target c) h =
+    seen_same q (saved p target c one.docs)
+      ∙ same_view_same_after p q target c one.docs other.docs (alike_views q one.docs other.docs h)
+      ∙ sym (seen_same q (saved p target c other.docs))
+
+-- ---------------------------------------------------------------- one request
+
+-- The status is the one that goes with the reply.
+read_status : (a : Resp) → server_specs.status a ≡ status (types.Answer a)
+read_status (Found v) = refl
+read_status (Listing items count) = refl
+read_status Missing = refl
+
+save_status : (o : Outcome) → specs.status o ≡ status (Told o)
+save_status Saved = refl
+save_status ReadOnly = refl
+save_status NotThere = refl
+
+asked_right : (r : Req) → server_specs.asked r ≡ asked r
+asked_right (Get i) = refl
+asked_right (Search q) = refl
+
+pub line_right : (it : Pass) (db : List Doc) (r : Request) → entry it db r ≡ line_for it r (reply it db r)
+line_right Unknown db r = refl
+line_right Closed db r = refl
+line_right (Open p) db (types.Request.Read r) = rw (asked_right r, read_status (answer (view p db) r)) refl
+line_right (Open p) db (types.Request.Save target c) = rw (save_status (outcome p target (view p db))) refl
+
+written_right : (c : Change) (d : Doc) → edited c d ≡ written c d
+written_right c d = rw (text_after c.title d.title, text_after c.body d.body) refl
+
+theirs_right : (p : User) (target : ℕ) (d : Doc) → may_edit p target d ≡ true → Theirs p target d
+theirs_right p target d e = (grind_qf only (e), grind_qf only (e), reads_same p d ∙ grind_qf only (e))
+
+may_right : (p : User) (target : ℕ) (d : Doc) → Theirs p target d → may_edit p target d ≡ true
+may_right p target d h =
+    let reads : may_read p d ≡ true = sym (reads_same p d) ∙ h.2 in
+    grind only (h.0, h.1, reads)
+
+owns_it : (p : User) (target : ℕ) (d : Doc) (ds : List Doc) → In d ds → may_edit p target d ≡ true
+    → owns p target (view p ds) ≡ true
+owns_it p target d [] h e = absurd h
+owns_it p target d (x ∷ ds) (inl same) e =
+    let may : may_edit p target x ≡ true = ap (may_edit p target) (sym same) ∙ e in
+    grind_qf only (may)
+owns_it p target d (x ∷ ds) (inr there) e = grind_qf only (owns_it p target d ds there e)
+
+-- One document of theirs is changed, and it is the only one, since ids are unique.
+changes_one : (p : User) (target : ℕ) (c : Change) (ds : List Doc) → specs.Unique ds → owns p target (view p ds) ≡ true
+    → OneChanged p target c ds (saved p target c ds)
+changes_one p target c [] h o = absurd (false≢true o)
+changes_one p target c (d ∷ ds) h o = go (may_edit p target d) refl (changes_one p target c ds h.1)
+  where
+    step : owns p target (view p (d ∷ ds)) ≡ (may_edit p target d || owns p target (view p ds))
+    step = grind_qf
+    go : (b : Bool) → may_edit p target d ≡ b
+        → (owns p target (view p ds) ≡ true → OneChanged p target c ds (saved p target c ds))
+        → OneChanged p target c (d ∷ ds) (cond b (edited c d) d ∷ saved p target c ds)
+    go true e rest =
+        let at : d.id ≡ target = grind_qf only (e) in
+        let others : has_id target ds ≡ false = ap (λ i. has_id i ds) (sym at) ∙ h.0 in
+        ([], d, ds, refl, ap (λ xs. edited c d ∷ xs) (none_there p target c ds others), e)
+    go false e rest =
+        let it = rest (grind_qf only (step, e, o)) in
+        (d ∷ it.0, it.1, it.2, ap (λ xs. d ∷ xs) it.3, ap (λ xs. d ∷ xs) it.4, it.5)
+
+sees_it : (p : User) (target : ℕ) (d : Doc) (ds : List Doc) → In d ds → d.id ≡ target → may_read p d ≡ true
+    → sees target (view p ds) ≡ true
+sees_it p target d [] h at r = absurd h
+sees_it p target d (x ∷ ds) (inl same) at r =
+    let here : may_read p x ≡ true = ap (may_read p) (sym same) ∙ r in
+    let id : x.id ≡ target = ap (λ y. y.id) (sym same) ∙ at in
+    grind_qf only (here, id)
+sees_it p target d (x ∷ ds) (inr there) at r = grind_qf only (sees_it p target d ds there at r)
+
+save_right : (p : User) (target : ℕ) (c : Change) (ds : List Doc) → specs.Unique ds
+    → SaveRight p target c ds (saved p target c ds) (outcome p target (view p ds))
+save_right p target c ds h = go (owns p target (view p ds)) refl (sees target (view p ds)) refl
+  where
+    told : (b s : Bool) → owns p target (view p ds) ≡ b → sees target (view p ds) ≡ s
+        → outcome p target (view p ds) ≡ cond b Saved (cond s ReadOnly NotThere)
+    told b s o e = rw (o, e) refl
+    unchanged : (s : Bool) → owns p target (view p ds) ≡ false → sees target (view p ds) ≡ s → saved p target c ds ≡ ds
+    unchanged true o e = not_saved_not_changed p target c ds (λ is. absurd (cc only (told false true o e, is)))
+    unchanged false o e = not_saved_not_changed p target c ds (λ is. absurd (cc only (told false false o e, is)))
+    go : (b : Bool) → owns p target (view p ds) ≡ b → (s : Bool) → sees target (view p ds) ≡ s
+        → SaveRight p target c ds (saved p target c ds) (cond b Saved (cond s ReadOnly NotThere))
+    go true o s e =
+        let it = changes_one p target c ds h o in
+        ( it.0
+        , it.1
+        , it.2
+        , it.3
+        , it.4 ∙ ap (λ d. it.0 ++ (d ∷ it.2)) (written_right c it.1)
+        , theirs_right p target it.1 it.5 )
+    go false o true e =
+        let v = read_only_means_seen p target (view p ds) (told false true o e) in
+        let d = view_sound p ds v.0 v.1 in
+        ( unchanged true o e
+        , (d.0, d.1, sym (ap (λ w. w.id) d.3) ∙ v.2, reads_same p d.0 ∙ d.2)
+        , λ x there theirs. absurd (false≢true (sym o ∙ owns_it p target x ds there (may_right p target x theirs))) )
+    go false o false e = (unchanged false o e, λ x there at. hides x there at (may_read p x) refl)
+      where
+        hides : (x : Doc) → In x ds → x.id ≡ target → (r : Bool) → may_read p x ≡ r → Hidden p x
+        hides x there at true r = absurd (false≢true (sym e ∙ sees_it p target x ds there at r))
+        hides x there at false r = reads_same p x ∙ r
+
+pub right : (it : Pass) (r : Request) (s : Shelf) → specs.Unique s.docs
+    → Right it r s.docs (after it s r).docs (reply it s.docs r)
+right Unknown r s h = (refl, refl)
+right Closed r s h = (refl, refl)
+right (Open p) (types.Request.Read (Get i)) s h = (refl, gets p s.docs i)
+right (Open p) (types.Request.Read (Search q)) s h = (refl, lists p s.docs q)
+right (Open p) (types.Request.Save target c) s h = save_right p target c s.docs h
+
+pub next_kept : (it : Pass) (r : Request) (s : Shelf) → (after it s r).next ≡ s.next
+next_kept Unknown r s = refl
+next_kept Closed r s = refl
+next_kept (Open p) (types.Request.Read r) s = refl
+next_kept (Open p) (types.Request.Save target c) s = refl
+
+-- ---------------------------------------------------------------- ids
+
+has_it : (i : ℕ) (ds : List Doc) → has_id i ds ≡ false → Nobodys i ds
+has_it i [] h = λ d there at. absurd there
+has_it i (e ∷ ds) h = go (has_it i ds (grind_qf only (h)))
+  where
+    go : Nobodys i ds → Nobodys i (e ∷ ds)
+    go rest d (inl same) at = absurd (grind only (h, ap (λ x. x.id) same, at))
+    go rest d (inr there) at = rest d there at
+
+pub unique_right : (ds : List Doc) → specs.Unique ds → Unique ds
+unique_right [] h = h
+unique_right (d ∷ ds) h = (has_it d.id ds h.0, unique_right ds h.1)
+
+-- The last of a list with unique ids has an id that none before it has.
+pub last_is_new : (ds : List Doc) (d : Doc) → specs.Unique (ds ++ [ d ]) → Nobodys d.id ds
+last_is_new [] d h = λ e there at. absurd there
+last_is_new (x ∷ ds) d h = go (last_is_new ds d h.1)
+  where
+    go : Nobodys d.id ds → Nobodys d.id (x ∷ ds)
+    go rest e (inl same) at = absurd (grind only (sym (last_id x.id ds d) ∙ h.0, ap (λ y. y.id) same, at))
+    go rest e (inr there) at = rest e there at
+
+room : (s : Shelf) → s.next < 4294967295 → has_room s ≡ true
+room s h = grind only (h)
+
+no_room : (s : Shelf) → 4294967295 ≤ s.next → has_room s ≡ false
+no_room s h = grind only (h)
+
+pub room_right : (s : Shelf) → s.next < 4294967295 → id_for s ≡ some s.next
+room_right s h = rw (room s h) refl
+
+pub full_right : (s : Shelf) (d : Draft) → 4294967295 ≤ s.next → (id_for s ≡ none) × (added d s ≡ s)
+full_right s d h = (rw (no_room s h) refl, rw (no_room s h) refl)
+
+-- A document that is added is the draft with the number that was next, and that number was nobody's.
+pub adds_right : (s : Shelf) (d : Draft) (i : ℕ) → specs.Unique (added d s).docs → id_for s ≡ some i
+    → Nobodys i s.docs × ((added d s).docs ≡ s.docs ++ [ numbered i d ]) × ((added d s).next ≡ i + 1)
+adds_right s d i h is = go (has_room s) refl
+  where
+    go : (b : Bool) → has_room s ≡ b
+        → Nobodys i s.docs × ((added d s).docs ≡ s.docs ++ [ numbered i d ]) × ((added d s).next ≡ i + 1)
+    go true e =
+        let same : s.next ≡ i = grind_qf only (is, e) in
+        let one : added d s ≡ specs.shelf (s.docs ++ [ specs.doc s.next d ]) (s.next + 1) = rw e refl in
+        ( subst (λ n. Nobodys n s.docs) same
+            (last_is_new s.docs (specs.doc s.next d) (subst (λ x. specs.Unique x.docs) one h))
+        , ap (λ x. x.docs) one ∙ ap (λ n. s.docs ++ [ numbered n d ]) same
+        , ap (λ x. x.next) one ∙ ap (λ n. n + 1) same )
+    go false e = absurd (grind_qf only (is, e))
+
+-- ---------------------------------------------------------------- sessions
+
+pub opens_new : (token : List ℕ) (user : User) → opened token user Unknown token Unknown ≡ Open user
+opens_new token user = ap (λ b. cond b (Open user) Unknown) (same_itself token)
+
+pub refuses : (token : List ℕ) (user : User) (was : Pass) → was ≢ Unknown
+    → (is_unknown was ≡ false) × (opened token user was token was ≡ was)
+refuses token user Unknown h = absurd (h refl)
+refuses token user Closed h = (refl, refl)
+refuses token user (Open p) h = (refl, refl)
+
+pub others_keep : (token : List ℕ) (user : User) (was : Pass) (t : List ℕ) (it : Pass) → t ≢ token
+    → opened token user was t it ≡ it
+others_keep token user Unknown t it apart = go (same token t) refl
+  where
+    go : (b : Bool) → same token t ≡ b → cond b (Open user) it ≡ it
+    go true e = absurd (apart (sym (same_is token t e)))
+    go false e = refl
+others_keep token user Closed t it apart = refl
+others_keep token user (Open p) t it apart = refl
+
+pub shuts : (token : List ℕ) (was : Pass) → closed token token was ≡ specs.shut was
+shuts token was = ap (λ b. cond b (specs.shut was) was) (same_itself token)
+
+pub shut_known : (was : Pass) → was ≢ Unknown → specs.shut was ≡ Closed
+shut_known Unknown h = absurd (h refl)
+shut_known Closed h = refl
+shut_known (Open p) h = refl
+
+pub leaves : (token t : List ℕ) (it : Pass) → t ≢ token → closed token t it ≡ it
+leaves token t it apart = go (same token t) refl
+  where
+    go : (b : Bool) → same token t ≡ b → cond b (specs.shut it) it ≡ it
+    go true e = absurd (apart (sym (same_is token t e)))
+    go false e = refl

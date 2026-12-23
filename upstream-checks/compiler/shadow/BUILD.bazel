@@ -1,0 +1,7 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+rattle_binary(
+    name = "shadow",
+    root = "src/main.rs",
+    deps = ["@rattle//library/std"],
+)

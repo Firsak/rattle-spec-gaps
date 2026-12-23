@@ -1,0 +1,50 @@
+-- The world that policies talk about: people, documents, and list membership.
+-- Text is modelled as an opaque number (its code). Nothing here depends on what a text says.
+from Prim.Native.Nat use ℕ
+from native.Bool use eqb
+from std.Bool use Bool, false, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+
+pub data Role : Type 0 where
+  member : Role
+  admin : Role
+
+pub record User : Type 0 where
+  pub id : ℕ
+  pub tenant : ℕ
+  pub role : Role
+
+pub record Doc : Type 0 where
+  pub id : ℕ
+  pub tenant : ℕ
+  pub owner : ℕ
+  pub shared : List ℕ
+  pub title : ℕ
+  pub body : ℕ
+  pub note : ℕ
+
+-- What a log operator may know of a document: who and where, and no content.
+pub record Meta : Type 0 where
+  pub id : ℕ
+  pub tenant : ℕ
+  pub owner : ℕ
+  pub shared : List ℕ
+
+abbrev pub meta : Doc → Meta
+meta d = record { id = d.id; tenant = d.tenant; owner = d.owner; shared = d.shared }
+
+-- `x` stands somewhere in the list.
+abbrev pub In : {A : Type 0} → A → List A → Type 0
+In x [] = ⊥
+In x (y ∷ ys) = (x ≡ y) ⊎ In x ys
+
+abbrev pub contains : ℕ → List ℕ → Bool
+contains n [] = false
+contains n (m ∷ ms) = eqb n m || contains n ms
+
+-- No two documents have the same id.
+abbrev pub Unique : List Doc → Type 0
+Unique [] = Unit {0}
+Unique (d ∷ ds) = ((e : Doc) → In e ds → e.id ≡ d.id → ⊥) × Unique ds

@@ -1,0 +1,172 @@
+-- The vulnerable twins of the Python version. Each is the reference with one small, realistic change.
+from Prim.Native.Nat use ℕ
+from native.Bool use eqb
+from overlay.Docs use docs
+from overlay.Model use Doc, User, member
+from overlay.Policy use
+    Rule, admin_role, always, basic, can_read, forbid, full, is_admin, is_shared, other_tenant, owns, permit
+from overlay.Server use
+    Patch, Req, Resp, Server, answer, denied, found, get, item, listing, lookup, may_edit, missing, only_text,
+    or_else, redact, reference, search, select, sort_by, status
+from overlay.View use Visible, rows, view
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from native.List use length
+from std.List use List, [], map, ◌∷◌
+from std.Option use Option, none, some
+
+-- ---------------------------------------------------------------- the code is wrong
+
+-- S01. BOLA: "same company, fine". Checks the tenant and not the owner.
+abbrev pub bare : Doc → Visible
+bare d = record { id = d.id; owner = d.owner; title = d.title; body = d.body; note = none }
+
+abbrev pub same_tenant : User → List Doc → List Visible
+same_tenant p db = rows (λ m. eqb m.tenant p.tenant) bare db
+
+abbrev pub s01_respond : User → List Doc → Req → Resp
+s01_respond p db (get i) = lookup i (same_tenant p db)
+s01_respond p db (search q) = answer (view docs p db) (search q)
+
+abbrev pub s01 : Server
+s01 = record (reference docs) { respond = s01_respond }
+
+-- S02. A fast path for admins that skips the tenant.
+abbrev pub whole : Doc → Visible
+whole d = record { id = d.id; owner = d.owner; title = d.title; body = d.body; note = some d.note }
+
+abbrev pub everything : List Doc → List Visible
+everything db = rows (λ m. true) whole db
+
+abbrev pub s02_respond : User → List Doc → Req → Resp
+s02_respond p db (get i) = cond (admin_role p.role) (lookup i (everything db)) (lookup i (view docs p db))
+s02_respond p db (search q) = answer (view docs p db) (search q)
+
+abbrev pub s02 : Server
+s02 = record (reference docs) { respond = s02_respond }
+
+-- S03. "Every field except": the right documents, and a projection that forgot the note.
+abbrev pub blacklist : User → List Doc → List Visible
+blacklist p db = rows (can_read docs p) whole db
+
+abbrev pub s03_respond : User → List Doc → Req → Resp
+s03_respond p db (get i) = lookup i (blacklist p db)
+s03_respond p db (search q) = answer (view docs p db) (search q)
+
+abbrev pub s03 : Server
+s03 = record (reference docs) { respond = s03_respond }
+
+-- S04. Mass assignment: a PATCH takes every field that the body names.
+abbrev pub edit_all : Patch → Doc → Doc
+edit_all c d =
+    record d {
+      title = or_else c.title d.title;
+      body = or_else c.body d.body;
+      owner = or_else c.owner d.owner;
+      tenant = or_else c.tenant d.tenant;
+      note = or_else c.note d.note
+    }
+
+abbrev pub s04 : Server
+s04 = record (reference docs) { patch = λ p target c d. cond (may_edit docs p target d) (edit_all c d) d }
+
+-- S05. A more helpful error: 403 for what exists, 404 for what does not.
+abbrev pub exists_id : ℕ → List Doc → Bool
+exists_id i [] = false
+exists_id i (d ∷ ds) = eqb d.id i || exists_id i ds
+
+abbrev pub explain : Bool → Resp → Resp
+explain b (found v) = found v
+explain b (listing xs n) = listing xs n
+explain true missing = denied
+explain false missing = missing
+explain b denied = denied
+
+abbrev pub s05_respond : User → List Doc → Req → Resp
+s05_respond p db (get i) = explain (exists_id i db) (lookup i (view docs p db))
+s05_respond p db (search q) = answer (view docs p db) (search q)
+
+abbrev pub s05 : Server
+s05 = record (reference docs) { respond = s05_respond }
+
+-- S06. The total counts matches in the whole tenant.
+abbrev pub s06_respond : User → List Doc → Req → Resp
+s06_respond p db (get i) = answer (view docs p db) (get i)
+s06_respond p db (search q) =
+    listing (map item (sort_by (λ x. x.title) (select q (view docs p db)))) (length (select q (same_tenant p db)))
+
+abbrev pub s06 : Server
+s06 = record (reference docs) { respond = s06_respond }
+
+-- S07. The right rows, in the order of a field that the caller cannot see.
+abbrev pub hidden_order : User → List Doc → List Visible
+hidden_order p db = sort_by (λ x. or_else x.note 0) (blacklist p db)
+
+abbrev pub s07_respond : User → List Doc → Req → Resp
+s07_respond p db (get i) = answer (view docs p db) (get i)
+s07_respond p db (search q) =
+    listing (map item (select q (hidden_order p db))) (length (select q (view docs p db)))
+
+abbrev pub s07 : Server
+s07 = record (reference docs) { respond = s07_respond }
+
+-- S08. The log keeps the title of each document that was read, for debugging.
+abbrev pub title_of : Resp → Option ℕ
+title_of (found v) = some v.title
+title_of (listing xs n) = none
+title_of missing = none
+title_of denied = none
+
+abbrev pub s08 : Server
+s08 =
+    record (reference docs) {
+      line = λ p r a. record { who = p.id; tenant = p.tenant; what = redact r; status = status a; extra = title_of a }
+    }
+
+-- S09. The cache is filed by the request alone.
+abbrev pub s09 : Server
+s09 = record (reference docs) { key = λ p n. record { person = none; epoch = n } }
+
+-- S17. Secure because useless.
+abbrev pub s17 : Server
+s17 = record (reference docs) { respond = λ p db r. missing }
+
+-- S21, which is new. The cache does not notice writes, nor that a share was taken back. The Python version's own reference
+-- was this server, and all ten of its specifications passed it.
+abbrev pub s21 : Server
+s21 = record (reference docs) { key = λ p n. record { person = some p; epoch = 0 } }
+
+-- S22, which is new. The cache is filed by the user's id. An admin who is demoted keeps an admin's answers.
+abbrev pub s22 : Server
+s22 =
+    record (reference docs) {
+      key = λ p n. record { person = some (record { id = p.id; tenant = 0; role = member }); epoch = n }
+    }
+
+-- S23, which is new. A save with no title takes one from the internal note. It passed all eleven specifications that
+-- there were, MA among them, in the Python version and here. NIp was written for it.
+abbrev pub auto_title : Patch → Doc → Doc
+auto_title c d = record d { title = or_else c.title d.note; body = or_else c.body d.body }
+
+abbrev pub s23 : Server
+s23 =
+    record (reference docs) {
+      patch = λ p target c d. cond (may_edit docs p target d && only_text c) (auto_title c d) d
+    }
+
+-- ---------------------------------------------------------------- the policy is wrong, the code is the reference
+
+-- P1. The rule that keeps tenants apart is gone.
+abbrev pub p1 : List Rule
+p1 = [ permit owns basic, permit is_shared basic, permit is_admin full ]
+
+-- P2. A share also shows the internal note.
+abbrev pub p2 : List Rule
+p2 = [ permit owns basic, permit is_shared full, permit is_admin full, forbid other_tenant ]
+
+-- P3. No permit at all.
+abbrev pub p3 : List Rule
+p3 = [ forbid other_tenant ]
+
+-- P4. The owner rule is always true.
+abbrev pub p4 : List Rule
+p4 = [ permit always basic, permit is_shared basic, permit is_admin full, forbid other_tenant ]

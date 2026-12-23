@@ -1,0 +1,269 @@
+//! The way in to the document service. A request comes with a token, and never with a name: `handle` finds out whose
+//! token it is, answers, and writes one line into the log.
+//!
+//! What is taken on trust:
+//! - Whoever calls `Sessions::open` has checked who the person is, and picked a token that can't be guessed.
+//! - Whoever calls `Store::add` may write any document. An id tells how many came before it, so it isn't for strangers.
+//! - The program keeps one `Sessions`, one `Store` and one `Log`. Nothing stops it from starting a new one.
+//!
+//! What the proof doesn't cover: time and memory, as in `server`. The log grows with each request, also a stranger's.
+
+#![targets("x86_64-linux")]
+#![total]
+
+#[cfg(test)]
+mod tests;
+
+use server::{log_line, respond, save, Change, Doc, Line, Outcome, Req, Resp, User};
+use std::marker::Model;
+
+/// What a token opens.
+#[derive(Clone, Copy)]
+pub enum Pass {
+    Unknown,
+    /// It was somebody's once. It never opens anything again.
+    Closed,
+    Open(User),
+}
+
+#[derive(Drop)]
+pub struct Session {
+    token: [u8; 32],
+    /// None once it is closed.
+    user: Option<User>,
+}
+
+/// Who is signed in. A clause sees it as a function, from a token to what it opens.
+#[derive(Drop)]
+pub struct Sessions {
+    all: Vec<Session>,
+}
+
+impl Model for Sessions {
+    ghost Value = { List ℕ → types.Pass };
+    ghost Sessions = { λ all. specs.pass all };
+}
+
+/// The documents. Nobody else can make one of these, or give a document its id.
+#[derive(Drop)]
+pub struct Store {
+    docs: Vec<Doc>,
+    /// The next id. It only grows, so no id is given twice.
+    next: u32,
+    ghost below: { specs.Below next docs },
+    ghost unique: { specs.Unique docs },
+}
+
+impl Model for Store {
+    ghost Value = { specs.Shelf };
+    ghost Store = { λ docs next. specs.shelf docs next };
+}
+
+/// A new document, all but its id.
+#[derive(Drop)]
+pub struct Draft {
+    pub tenant: u32,
+    pub owner: u32,
+    pub shared: Vec<u32>,
+    pub title: Vec<u8>,
+    pub body: Vec<u8>,
+    pub note: Vec<u8>,
+}
+
+/// A line of the log. None has a text in it, or a token.
+#[derive(Clone, Copy)]
+pub enum Entry {
+    /// Somebody's token opened nothing. They chose what they sent, so the log keeps none of it.
+    Stranger,
+    Read(Line),
+    Save(SaveLine),
+}
+
+#[derive(Clone, Copy)]
+pub struct SaveLine {
+    pub who: u32,
+    pub tenant: u32,
+    pub target: u32,
+    pub status: u16,
+}
+
+/// The log. `handle` alone adds to it, and no function here takes a line away. Whoever may change it can still put a new
+/// one in its place.
+#[derive(Drop)]
+pub struct Log {
+    lines: Vec<Entry>,
+}
+
+impl Model for Log {
+    ghost Value = { List types.Entry };
+    ghost Log = { λ lines. lines };
+}
+
+#[derive(Drop)]
+pub enum Request {
+    Read(Req),
+    Save(u32, Change),
+}
+
+#[derive(Drop)]
+pub enum Reply {
+    /// A closed token gets the same answer as one that never was.
+    NotSignedIn,
+    Answer(Resp),
+    Told(Outcome),
+}
+
+/// Answers a request. All that it learns of the caller is what their token opens.
+pub fn handle(sessions: &Sessions, store: &mut Store, log: &mut Log, token: &[u8; 32], request: &Request) -> Reply
+    ensures replies { result ≡ specs.reply (sessions.now token.now) store.old.docs request.now }
+    ensures stores { store.new ≡ specs.after (sessions.now token.now) store.old request.now }
+    ensures logs { log.new ≡ log.old ++ [ specs.entry (sessions.now token.now) store.old.docs request.now ] }
+    ensures unique { specs.Unique store.old.docs × specs.Unique store.new.docs }
+{
+    match sessions.find(token) {
+        Pass::Open(user) => match request {
+            Request::Read(what) => read(&user, store, log, what),
+            Request::Save(target, change) => edit(&user, store, log, *target, change),
+        },
+        _ => {
+            let _known = &store.docs;
+            log.lines.push(Entry::Stranger);
+            Reply::NotSignedIn
+        }
+    }
+}
+
+fn read(user: &User, store: &mut Store, log: &mut Log, what: &Req) -> Reply
+    ensures replies { result ≡ specs.answered user.now store.old.docs what.now }
+    ensures stores { store.new ≡ store.old }
+    ensures logs { log.new ≡ log.old ++ [ specs.read_line user.now store.old.docs what.now ] }
+    ensures unique { specs.Unique store.old.docs }
+{
+    let answer = respond(user, &store.docs, what);
+    log.lines.push(Entry::Read(log_line(user, what, &answer)));
+    Reply::Answer(answer)
+}
+
+fn edit(user: &User, store: &mut Store, log: &mut Log, target: u32, change: &Change) -> Reply
+    ensures replies { result ≡ specs.told user.now store.old.docs target }
+    ensures stores { store.new ≡ specs.changed user.now target change.now store.old }
+    ensures logs { log.new ≡ log.old ++ [ specs.save_line user.now store.old.docs target ] }
+    ensures unique { specs.Unique store.old.docs × specs.Unique store.new.docs }
+{
+    let outcome = save(user, &mut store.docs, target, change);
+    let status = match outcome {
+        Outcome::Saved => 200,
+        Outcome::ReadOnly => 403,
+        Outcome::NotThere => 404,
+    };
+    log.lines.push(Entry::Save(SaveLine { who: user.id, tenant: user.tenant, target, status }));
+    Reply::Told(outcome)
+}
+
+impl Sessions {
+    pub fn new() -> Sessions
+        ensures { (token : List ℕ) → result token ≡ types.Unknown }
+    {
+        Sessions { all: Vec::new() }
+    }
+
+    /// Lets a token stand for a person. It refuses a token that has been used before, by anybody.
+    pub fn open(&mut self, token: [u8; 32], user: User) -> bool
+        ensures says { result ≡ specs.is_unknown (self.old token) }
+        ensures opens { (other : List ℕ) → self.new other ≡ specs.opened token user (self.old token) other (self.old other) }
+    {
+        match self.find(&token) {
+            Pass::Unknown => {
+                self.all.push(Session { token, user: Some(user) });
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Ends a session. From here on its token opens nothing.
+    pub fn close(&mut self, token: &[u8; 32])
+        ensures { (other : List ℕ) → self.new other ≡ specs.closed token.now other (self.old other) }
+    {
+        let mut i = 0;
+        while i < self.all.len() {
+            let session = &mut self.all[i];
+            if same_token(&session.token, token) {
+                session.user = None;
+            }
+            i += 1;
+        }
+    }
+
+    /// It looks at every session, also after it has found the one.
+    fn find(&self, token: &[u8; 32]) -> Pass
+        ensures { result ≡ self.now token.now }
+    {
+        let mut pass = Pass::Unknown;
+        let mut left = self.all.len();
+        while left > 0 {
+            left -= 1;
+            let session = &self.all[left];
+            if same_token(&session.token, token) {
+                pass = match session.user {
+                    None => Pass::Closed,
+                    Some(user) => Pass::Open(user),
+                };
+            }
+        }
+        pass
+    }
+}
+
+impl Store {
+    pub fn new() -> Store
+        ensures { result ≡ specs.shelf [] 1 }
+    {
+        Store { docs: Vec::new(), next: 1 }
+    }
+
+    /// Adds a document and returns the id that it got, which none has had before. There is none left after 2^32 - 2.
+    pub fn add(&mut self, draft: Draft) -> Option<u32>
+        ensures says { result ≡ specs.id_for self.old }
+        ensures adds { self.new ≡ specs.added draft self.old }
+        ensures unique { specs.Unique self.new.docs }
+    {
+        let id = self.next;
+        if id == u32::MAX {
+            return None;
+        }
+        let Draft { tenant, owner, shared, title, body, note } = draft;
+        self.docs.push(Doc { id, tenant, owner, shared, title, body, note });
+        self.next = id + 1;
+        Some(id)
+    }
+}
+
+impl Log {
+    pub fn new() -> Log
+        ensures { result ≡ [] }
+    {
+        Log { lines: Vec::new() }
+    }
+
+    /// For the operator.
+    pub fn lines(&self) -> &[Entry]
+        ensures { result.now ≡ self.now }
+    {
+        &self.lines
+    }
+}
+
+/// Reads all 32 bytes, whatever they are. If it stopped at the first that differs, its time would tell how many bytes of
+/// a guess are right.
+fn same_token(a: &[u8; 32], b: &[u8; 32]) -> bool
+    ensures { result ≡ specs.same a.now b.now }
+{
+    let mut diff = 0u8;
+    let mut i = 0;
+    while i < 32 {
+        diff = diff | (a[i] ^ b[i]);
+        i += 1;
+    }
+    diff == 0
+}

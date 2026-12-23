@@ -1,0 +1,148 @@
+-- What a token gives, and what it doesn't. Read the statements; AnTT checks the proofs.
+from Prim.Native.Nat use ℕ
+from Rattle.server.specs use answer, edited, line, may_edit, outcome, saved, saved_one, view
+from Rattle.server.types use Change, Doc, Req, User
+from Rattle.service.specs use Shelf, Unique, after, closed, entry, has_id, is_unknown, opened, pass, reply, same, shelf, shut, status
+from Rattle.service.specs.Lemmas.Tables use same_is, same_itself
+from Rattle.service.types use Closed, NotSignedIn, Open, Pass, Read, Request, SaveLine, Session, Stranger, Unknown
+use Rattle.service.types as types
+from native.Bool use eqb
+from overlay.Model use In
+from std.Bool use Bool, cond, false, false≢true, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---------------------------------------------------------------- strangers
+
+-- Somebody whose token opens nothing gets one answer, whatever they ask and whatever the documents are.
+pub a_stranger_learns_nothing : (it : Pass) (one other : List Doc) (r q : Request) → ((p : User) → it ≡ Open p → ⊥)
+    → reply it one r ≡ reply it other q
+a_stranger_learns_nothing Unknown one other r q h = refl
+a_stranger_learns_nothing Closed one other r q h = refl
+a_stranger_learns_nothing (Open p) one other r q h = absurd (h p refl)
+
+pub a_stranger_changes_nothing : (it : Pass) (s : Shelf) (r : Request) → ((p : User) → it ≡ Open p → ⊥) → after it s r ≡ s
+a_stranger_changes_nothing Unknown s r h = refl
+a_stranger_changes_nothing Closed s r h = refl
+a_stranger_changes_nothing (Open p) s r h = absurd (h p refl)
+
+-- What they sent leaves no trace in the log but that somebody was there.
+pub a_stranger_writes_nothing : (it : Pass) (db : List Doc) (r : Request) → ((p : User) → it ≡ Open p → ⊥)
+    → entry it db r ≡ Stranger
+a_stranger_writes_nothing Unknown db r h = refl
+a_stranger_writes_nothing Closed db r h = refl
+a_stranger_writes_nothing (Open p) db r h = absurd (h p refl)
+
+-- Nobody can tell a token that was closed from one that never was.
+pub closed_looks_unknown : (db : List Doc) (r : Request)
+    → (reply Closed db r ≡ reply Unknown db r) × (entry Closed db r ≡ entry Unknown db r)
+closed_looks_unknown db r = (refl, refl)
+
+-- ---------------------------------------------------------------- sessions
+
+-- Once closed, a token opens nothing, whatever it opened before.
+pub closing_shuts : (token : List ℕ) (it : Pass) (p : User) → closed token token it ≡ Open p → ⊥
+closing_shuts token it p h = go it (sym (ap (λ b. cond b (shut it) it) (same_itself token)) ∙ h)
+  where
+    go : (was : Pass) → shut was ≡ Open p → ⊥
+    go Unknown e = absurd (cc only (e))
+    go Closed e = absurd (cc only (e))
+    go (Open q) e = absurd (cc only (e))
+
+-- And it can't be opened again, for anybody.
+pub closed_for_good : (token : List ℕ) (p : User) (other : List ℕ) (it : Pass) → opened token p Closed other it ≡ it
+closed_for_good token p other it = refl
+
+-- Signing somebody in changes nothing for a token that is in use, their own or another's.
+pub nobody_takes_a_session : (token : List ℕ) (p q : User) (was : Pass) (other : List ℕ)
+    → (other ≡ token → was ≡ Open q) → opened token p was other (Open q) ≡ Open q
+nobody_takes_a_session token p q Unknown other h = go (same token other) refl
+  where
+    go : (b : Bool) → same token other ≡ b → cond b (Open p) (Open q) ≡ Open q
+    go true e = absurd (cc only (h (sym (same_is token other e))))
+    go false e = refl
+nobody_takes_a_session token p q Closed other h = refl
+nobody_takes_a_session token p q (Open r) other h = refl
+
+-- ---------------------------------------------------------------- what the caller learns
+
+-- Noninterference, through the one way in: the reply and the line in the log come from the token and the caller's view.
+pub same_view_same_reply : (p : User) (one other : List Doc) (r : Request) → view p one ≡ view p other
+    → (reply (Open p) one r ≡ reply (Open p) other r) × (entry (Open p) one r ≡ entry (Open p) other r)
+same_view_same_reply p one other (Read r) h = (ap (λ v. types.Answer (answer v r)) h, ap (λ v. types.Entry.Read (line p r (answer v r))) h)
+same_view_same_reply p one other (types.Request.Save target c) h =
+    ( ap (λ v. types.Told (outcome p target v)) h
+    , ap (λ v. types.Entry.Save
+            (record { who = p.id; tenant = p.tenant; target = target; status = status (outcome p target v) })) h )
+
+-- A read changes nothing.
+pub reading_keeps : (it : Pass) (s : Shelf) (r : Req) → after it s (Read r) ≡ s
+reading_keeps Unknown s r = refl
+reading_keeps Closed s r = refl
+reading_keeps (Open p) s r = refl
+
+-- ---------------------------------------------------------------- the log
+
+-- These are all the fields of a save's line. One that is added to it breaks this.
+pub all_of_a_save_line : (l : SaveLine) → l ≡ record { who = l.who; tenant = l.tenant; target = l.target; status = l.status }
+all_of_a_save_line l = refl
+
+-- A save's line has none of the text that was sent.
+pub log_has_no_text : (it : Pass) (db : List Doc) (target : ℕ) (one other : Change)
+    → entry it db (types.Request.Save target one) ≡ entry it db (types.Request.Save target other)
+log_has_no_text Unknown db target one other = refl
+log_has_no_text Closed db target one other = refl
+log_has_no_text (Open p) db target one other = refl
+
+-- ---------------------------------------------------------------- unique ids
+
+has_it : (i : ℕ) (ds : List Doc) (d : Doc) → In d ds → d.id ≡ i → has_id i ds ≡ true
+has_it i [] d h at = absurd h
+has_it i (e ∷ ds) d (inl same) at = grind only (ap (λ x. x.id) same, at)
+has_it i (e ∷ ds) d (inr there) at = grind only (has_it i ds d there at)
+
+-- In a store, an id names one document.
+pub one_document_each : (ds : List Doc) → Unique ds → (d e : Doc) → In d ds → In e ds → d.id ≡ e.id → d ≡ e
+one_document_each [] h d e hd he is = absurd hd
+one_document_each (x ∷ ds) h d e (inl dx) (inl ex) is = dx ∙ sym ex
+one_document_each (x ∷ ds) h d e (inl dx) (inr there) is =
+    absurd (false≢true (sym h.0 ∙ has_it x.id ds e there (sym is ∙ ap (λ y. y.id) dx)))
+one_document_each (x ∷ ds) h d e (inr there) (inl ex) is =
+    absurd (false≢true (sym h.0 ∙ has_it x.id ds d there (is ∙ ap (λ y. y.id) ex)))
+one_document_each (x ∷ ds) h d e (inr hd) (inr he) is = one_document_each ds h.1 d e hd he is
+
+-- A save of an id that isn't there changes nothing.
+pub none_there : (p : User) (target : ℕ) (c : Change) (ds : List Doc) → has_id target ds ≡ false → saved p target c ds ≡ ds
+none_there p target c [] h = refl
+none_there p target c (d ∷ ds) h =
+    let here : may_edit p target d ≡ false = grind_qf only (h) in
+    let rest : has_id target ds ≡ false = grind_qf only (h) in
+    rw (here, none_there p target c ds rest) refl
+
+-- So a save changes at most one document, and all the others stay what and where they are.
+abbrev pub OneChanged : User → ℕ → Change → List Doc → List Doc → Type 0
+OneChanged p target c old new =
+    (before : List Doc)
+        × (d : Doc)
+        × (after : List Doc)
+        × (old ≡ before ++ (d ∷ after))
+        × (new ≡ before ++ (edited c d ∷ after))
+        × (may_edit p target d ≡ true)
+
+pub a_save_changes_one : (p : User) (target : ℕ) (c : Change) (ds : List Doc) → Unique ds
+    → (saved p target c ds ≡ ds) ⊎ OneChanged p target c ds (saved p target c ds)
+a_save_changes_one p target c [] h = inl refl
+a_save_changes_one p target c (d ∷ ds) h = go (may_edit p target d) refl (a_save_changes_one p target c ds h.1)
+  where
+    go : (b : Bool) → may_edit p target d ≡ b
+        → (saved p target c ds ≡ ds) ⊎ OneChanged p target c ds (saved p target c ds)
+        → (cond b (edited c d) d ∷ saved p target c ds ≡ d ∷ ds)
+            ⊎ OneChanged p target c (d ∷ ds) (cond b (edited c d) d ∷ saved p target c ds)
+    go true e rest =
+        let at : d.id ≡ target = grind_qf only (e) in
+        let others : has_id target ds ≡ false = ap (λ i. has_id i ds) (sym at) ∙ h.0 in
+        inr ([], d, ds, refl, ap (λ xs. edited c d ∷ xs) (none_there p target c ds others), e)
+    go false e (inl none) = inl (ap (λ xs. d ∷ xs) none)
+    go false e (inr it) =
+        inr (d ∷ it.0, it.1, it.2, ap (λ xs. d ∷ xs) it.3, ap (λ xs. d ∷ xs) it.4, it.5)

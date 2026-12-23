@@ -1,0 +1,39 @@
+-- The contract: five clauses about a server, and `Meant`, which is STP and one more theorem about the policy.
+-- The eleven specifications of a server follow from the contract (`contract_All`), and STP is part of `Meant`.
+-- A reviewer reads this file, `Model`, `Policy`, `View`, `Docs`, FRESH and STP in `Specs`, and from `Server` the
+-- functions named here: `answer`, `edit_text`, `only_text`, `redact` and `status`. The contract copies them, so it can't
+-- see a mistake in them. `Only` proves that nothing else is left open but the cache key.
+from Prim.Native.Nat use ℕ
+from overlay.Model use Doc, Meta, User, contains, meta
+from overlay.Policy use Rule, can_read
+from overlay.Server use Patch, Req, Resp, Server, answer, edit_text, only_text, redact, status
+from overlay.Specs use FRESH, STP
+from overlay.View use view
+from std.Bool use true
+from std.List use List
+from std.Option use none
+from std.Path use ◌≡◌
+
+-- `p` may save `c` to `d`: it is the document that was named, it is `p`'s, `p` may read it, and `c` names text only.
+abbrev pub Allowed : List Rule → User → ℕ → Patch → Doc → Type 0
+Allowed pol p target c d =
+    (d.id ≡ target) × (d.owner ≡ p.id) × (can_read pol p (meta d) ≡ true) × (only_text c ≡ true)
+
+pub record Contract (pol : List Rule) (s : Server) : Type 0 where
+  -- An answer is made from the caller's view, and is the whole answer.
+  pub reads : (p : User) (db : List Doc) (r : Req) → s.respond p db r ≡ answer (view pol p db) r
+  -- A cache changes nothing, whatever happened before. It is assumed that each write moves the epoch: see `not_a_history`.
+  pub current : FRESH s
+  -- A PATCH that is allowed does what it says, and no more.
+  pub saves : (p : User) (target : ℕ) (c : Patch) (d : Doc) → Allowed pol p target c d
+      → s.patch p target c d ≡ edit_text c d
+  -- Any other does nothing.
+  pub keeps : (p : User) (target : ℕ) (c : Patch) (d : Doc) → (Allowed pol p target c d → ⊥) → s.patch p target c d ≡ d
+  -- A log line says who, in which tenant, asked what, and with which status. It holds no content.
+  pub logs : (p : User) (r : Req) (a : Resp)
+      → s.line p r a ≡ record { who = p.id; tenant = p.tenant; what = redact r; status = status a; extra = none }
+
+-- What the policy is meant to say, with the theorem that STP lacked: a share gives reading.
+pub record Meant (pol : List Rule) : Type 0 where
+  pub stp : STP pol
+  pub share_reads : (p : User) (m : Meta) → contains p.id m.shared ≡ true → m.tenant ≡ p.tenant → can_read pol p m ≡ true

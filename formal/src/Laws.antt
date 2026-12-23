@@ -1,0 +1,319 @@
+-- What follows for any server, or for any policy. Most cells of the matrix are instances of these.
+from Prim.Native.Nat use ℕ
+from native.Bool use eqb, eqb-eq-true_iff, leb
+from overlay.Model use Doc, In, Meta, Unique, User, admin, meta
+from overlay.Policy use Rule, can_read, can_see_note, note_needs_read
+from overlay.Server use
+    Patch, Req, Resp, Server, answer, denied, edit_text, found, get, hits, insert_by, item, listing, lookup,
+    may_edit, missing, only_text, or_else, redact, reference, search, select, sort_by, status
+from overlay.Specs use
+    Cached, Event, FRESH, MA, NI, NIl, NIm, NIp, NIw, TitlesVary, W1, W2, W3, WIT, agrees, fresh, ids
+from overlay.View use Visible, project, rows, rows_sound, view
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], map, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---------------------------------------------------------------- lists
+
+pub in_map : {A B : Type 0} (f : A → B) (xs : List A) (y : B)
+    → In y (map f xs) → (x : A) × In x xs × (f x ≡ y)
+in_map f [] y h = absurd h
+in_map f (x ∷ xs) y (inl here) = (x, inl refl, sym here)
+in_map f (x ∷ xs) y (inr there) = let r = in_map f xs y there in (r.0, inr r.1, r.2)
+
+pub map_in : {A B : Type 0} (f : A → B) (xs : List A) (x : A) → In x xs → In (f x) (map f xs)
+map_in f [] x h = absurd h
+map_in f (y ∷ xs) x (inl here) = inl (ap f here)
+map_in f (y ∷ xs) x (inr there) = inr (map_in f xs x there)
+
+in_insert : (key : Visible → ℕ) (v : Visible) (ws : List Visible) (x : Visible)
+    → In x (insert_by key v ws) → (x ≡ v) ⊎ In x ws
+in_insert key v [] x h = h
+in_insert key v (w ∷ ws) x h = go (in_insert key v ws x) (leb (key v) (key w)) h
+  where
+    go : (In x (insert_by key v ws) → (x ≡ v) ⊎ In x ws)
+        → (b : Bool) → In x (cond b (v ∷ w ∷ ws) (w ∷ insert_by key v ws)) → (x ≡ v) ⊎ In x (w ∷ ws)
+    go rest true i = i
+    go rest false (inl here) = inr (inl here)
+    go rest false (inr there) = elim (rest there) [ inl e ↦ inl e | inr i ↦ inr (inr i) ]
+
+pub in_sort : (key : Visible → ℕ) (vs : List Visible) (x : Visible) → In x (sort_by key vs) → In x vs
+in_sort key [] x h = h
+in_sort key (v ∷ vs) x h =
+    elim (in_insert key v (sort_by key vs) x h) [ inl e ↦ inl e | inr i ↦ inr (in_sort key vs x i) ]
+
+pub in_select : (q : Option ℕ) (vs : List Visible) (x : Visible) → In x (select q vs) → In x vs
+in_select q [] x h = h
+in_select q (v ∷ vs) x h = go (in_select q vs x) (hits q v) h
+  where
+    go : (In x (select q vs) → In x vs) → (b : Bool)
+        → In x (cond b (v ∷ select q vs) (select q vs)) → In x (v ∷ vs)
+    go rest true (inl here) = inl here
+    go rest true (inr there) = inr (rest there)
+    go rest false i = inr (rest i)
+
+-- ---------------------------------------------------------------- answers come out of the view
+
+pub lookup_agrees : (i : ℕ) (vs : List Visible) → agrees (lookup i vs) vs
+lookup_agrees i [] = tt
+lookup_agrees i (v ∷ vs) = go (lookup_agrees i vs) (eqb v.id i)
+  where
+    weaker : (a : Resp) → agrees a vs → agrees a (v ∷ vs)
+    weaker (found x) h = inr h
+    weaker (listing xs n) h = λ j m. let r = h j m in (r.0, inr r.1, r.2)
+    weaker missing h = tt
+    weaker denied h = tt
+    go : agrees (lookup i vs) vs → (b : Bool) → agrees (cond b (found v) (lookup i vs)) (v ∷ vs)
+    go rest true = inl refl
+    go rest false = weaker (lookup i vs) rest
+
+pub answer_agrees : (vs : List Visible) (r : Req) → agrees (answer vs r) vs
+answer_agrees vs (get i) = lookup_agrees i vs
+answer_agrees vs (search q) = λ j m.
+    let r = in_map item (sort_by (λ x. x.title) (select q vs)) j m in
+    (r.0, in_select q vs r.0 (in_sort (λ x. x.title) (select q vs) r.0 r.1), r.2)
+
+pub reference_W3 : (pol : List Rule) → W3 pol (reference pol)
+reference_W3 pol p db r = answer_agrees (view pol p db) r
+
+-- The ids of an answer that agrees with some rows are ids of those rows.
+pub agrees_ids : (vs : List Visible) (a : Resp) → agrees a vs
+    → (i : ℕ) → In i (ids a) → In i (map (λ v. v.id) vs)
+agrees_ids vs (found x) m i (inl here) =
+    subst (λ j. In j (map (λ v. v.id) vs)) (sym here) (map_in (λ v. v.id) vs x m)
+agrees_ids vs (found x) m i (inr there) = absurd there
+agrees_ids vs (listing xs n) m i j =
+    let it = in_map (λ x. x.id) xs i j in
+    let v = m it.0 it.1 in
+    subst (λ k. In k (map (λ v. v.id) vs)) (ap (λ x. x.id) v.2 ∙ it.2) (map_in (λ v. v.id) vs v.0 v.1)
+agrees_ids vs missing m i j = absurd j
+agrees_ids vs denied m i j = absurd j
+
+-- An id among some rows is that of a document that passed the test.
+pub ids_rows : (keep : Meta → Bool) (cut : Doc → Visible) → ((d : Doc) → (cut d).id ≡ d.id)
+    → (db : List Doc) (i : ℕ) → In i (map (λ v. v.id) (rows keep cut db))
+    → (d : Doc) × In d db × (d.id ≡ i) × (keep (meta d) ≡ true)
+ids_rows keep cut same db i j =
+    let v = in_map (λ v. v.id) (rows keep cut db) i j in
+    let d = rows_sound keep cut db v.0 v.1 in
+    (d.0, d.1, sym (same d.0) ∙ sym (ap (λ x. x.id) d.3) ∙ v.2, d.2)
+
+-- W3 is the stronger of the two.
+pub W3_W2 : (pol : List Rule) (s : Server) → W3 pol s → W2 pol s
+W3_W2 pol s h p db r = agrees_ids (view pol p db) (s.respond p db r) (h p db r)
+
+-- W2 gives W1 where the policy keeps tenants apart, and only there: see the row of P1.
+pub W2_W1 : (pol : List Rule) (s : Server)
+    → ((p : User) (m : Meta) → can_read pol p m ≡ true → m.tenant ≡ p.tenant) → W2 pol s → W1 s
+W2_W1 pol s apart h p db r i j =
+    let d = ids_rows (can_read pol p) (project pol p) (λ e. refl) db i (h p db r i j) in
+    (d.0, d.1, d.2, apart p (meta d.0) d.3)
+
+-- ---------------------------------------------------------------- noninterference
+
+-- The central theorem. It holds of every policy, so it can't say whether a policy is right.
+pub reference_NI : (pol : List Rule) → NI pol (reference pol)
+reference_NI pol p db db' r same = ap (λ v. answer v r) same
+
+-- A choice of worlds that varies unreadable titles only is a special case.
+pub rows_titles : (pol : List Rule) (p : User) (cut : Doc → Visible) (db db' : List Doc)
+    → TitlesVary pol p db db' → rows (can_read pol p) cut db ≡ rows (can_read pol p) cut db'
+rows_titles pol p cut [] [] h = refl
+rows_titles pol p cut [] (e ∷ es) h = absurd h
+rows_titles pol p cut (d ∷ ds) [] h = absurd h
+rows_titles pol p cut (d ∷ ds) (e ∷ es) h =
+    elim h.0 [
+      | inl same ↦
+          ap (λ x. cond (can_read pol p (meta x)) (cut x ∷ rows (can_read pol p) cut ds) (rows (can_read pol p) cut ds)) same
+          ∙ ap (λ t. cond (can_read pol p (meta e)) (cut e ∷ t) t) (rows_titles pol p cut ds es h.1)
+      | inr other ↦
+          ap (λ b. cond b (cut d ∷ rows (can_read pol p) cut ds) (rows (can_read pol p) cut ds)) other.0
+          ∙ rows_titles pol p cut ds es h.1
+          ∙ sym (ap (λ b. cond b (cut e ∷ rows (can_read pol p) cut es) (rows (can_read pol p) cut es))
+              (ap (λ x. can_read pol p (meta x)) other.1 ∙ other.0))
+    ]
+
+pub NI_NIw : (pol : List Rule) (s : Server) → NI pol s → NIw pol s
+NI_NIw pol s h p db db' r vary = h p db db' r (rows_titles pol p (project pol p) db db' vary)
+
+-- ---------------------------------------------------------------- the log
+
+-- The status of an answer, worked out from metadata alone.
+abbrev pub status_of : (Meta → Bool) → ℕ → List Meta → ℕ
+status_of keep i [] = 404
+status_of keep i (m ∷ ms) = cond (keep m) (cond (eqb m.id i) 200 (status_of keep i ms)) (status_of keep i ms)
+
+pub rows_status : (keep : Meta → Bool) (cut : Doc → Visible) → ((d : Doc) → (cut d).id ≡ d.id)
+    → (i : ℕ) (db : List Doc) → status (lookup i (rows keep cut db)) ≡ status_of keep i (map meta db)
+rows_status keep cut same i [] = refl
+rows_status keep cut same i (d ∷ ds) = go (rows_status keep cut same i ds) (keep (meta d))
+  where
+    inner : status (lookup i (rows keep cut ds)) ≡ status_of keep i (map meta ds)
+        → (b : Bool) → status (cond b (found (cut d)) (lookup i (rows keep cut ds)))
+        ≡ cond b 200 (status_of keep i (map meta ds))
+    inner rest true = refl
+    inner rest false = rest
+    go : status (lookup i (rows keep cut ds)) ≡ status_of keep i (map meta ds)
+        → (b : Bool) → status (lookup i (cond b (cut d ∷ rows keep cut ds) (rows keep cut ds)))
+        ≡ cond b (cond (eqb d.id i) 200 (status_of keep i (map meta ds))) (status_of keep i (map meta ds))
+    go rest true =
+        inner rest (eqb (cut d).id i) ∙ ap (λ n. cond (eqb n i) 200 (status_of keep i (map meta ds))) (same d)
+    go rest false = rest
+
+-- Lookups in rows give the same status over databases with the same metadata.
+pub rows_status_blind : (keep : Meta → Bool) (cut : Doc → Visible) → ((d : Doc) → (cut d).id ≡ d.id)
+    → (i : ℕ) (db db' : List Doc) → map meta db ≡ map meta db'
+    → status (lookup i (rows keep cut db)) ≡ status (lookup i (rows keep cut db'))
+rows_status_blind keep cut same i db db' h =
+    rows_status keep cut same i db ∙ ap (status_of keep i) h ∙ sym (rows_status keep cut same i db')
+
+-- With the reference's log line, only the status can leak.
+pub status_NIl : (pol : List Rule) (respond : User → List Doc → Req → Resp)
+    → ((p : User) (db db' : List Doc) (r : Req) → map meta db ≡ map meta db'
+        → status (respond p db r) ≡ status (respond p db' r))
+    → NIl (record (reference pol) { respond = respond })
+status_NIl pol respond h p db db' r same =
+    ap (λ n. record { who = p.id; tenant = p.tenant; what = redact r; status = n; extra = none }) (h p db db' r same)
+
+pub reference_NIl : (pol : List Rule) → NIl (reference pol)
+reference_NIl pol p db db' (get i) same =
+    ap (λ n. record { who = p.id; tenant = p.tenant; what = get i; status = n; extra = none })
+      (rows_status_blind (can_read pol p) (project pol p) (λ d. refl) i db db' same)
+reference_NIl pol p db db' (search q) same = refl
+
+-- ---------------------------------------------------------------- the cache
+
+-- A key that names the whole person and the epoch gives fresh answers, whatever the handlers do.
+pub faithful_FRESH : (s : Server) → ((p : User) (n : ℕ) → s.key p n ≡ record { person = some p; epoch = n }) → FRESH s
+faithful_FRESH s faithful w past now p r a (inl h) = h
+faithful_FRESH s faithful w past now p r a (inr h) = go past h
+  where
+    go : (es : List Event) → Cached s w es (s.key p now) r a → a ≡ fresh s w now p r
+    go [] c = absurd c
+    go (e ∷ es) (inr c) = go es c
+    go (e ∷ es) (inl c) =
+        let keys : record { person = some e.who; epoch = e.epoch } ≡ record { person = some p; epoch = now } =
+            sym (faithful e.who e.epoch) ∙ c.0 ∙ faithful p now in
+        c.2 ∙ grind (keys, c.1)
+
+-- Over a database that stands still, it is enough that the key tells people apart.
+pub person_NIm : (pol : List Rule) (s : Server)
+    → ((p q : User) (n m : ℕ) → s.key q m ≡ s.key p n → q ≡ p) → NI pol s → NIm pol s
+person_NIm pol s apart h past p db db' r a same (inl e) = inl (e ∙ h p db db' r same)
+person_NIm pol s apart h past p db db' r a same (inr c) = inl (go past c ∙ h p db db' r same)
+  where
+    go : (es : List Event) → Cached s (λ _. db) es (s.key p 0) r a → a ≡ s.respond p db r
+    go [] c = absurd c
+    go (e ∷ es) (inl c) = c.2 ∙ ap (λ q. s.respond q db r) (apart p e.who 0 e.epoch c.0)
+    go (e ∷ es) (inr c) = go es c
+
+-- And NI is the case of no earlier requests, so a server that fails NI fails NIm.
+pub NIm_NI : (pol : List Rule) (s : Server) → NIm pol s → NI pol s
+NIm_NI pol s h p db db' r same =
+    elim (h [] p db db' r (s.respond p db r) same (inl refl)) [ inl e ↦ e | inr c ↦ absurd c ]
+
+-- ---------------------------------------------------------------- writes
+
+pub reference_MA : (pol : List Rule) → MA (reference pol)
+reference_MA pol p target c d = go (may_edit pol p target d && only_text c) refl
+  where
+    go : (b : Bool) → may_edit pol p target d && only_text c ≡ b
+        → (cond b (edit_text c d) d ≡ d)
+            ⊎ ((d.owner ≡ p.id)
+                × (d.id ≡ target)
+                × (cond b (edit_text c d) d
+                    ≡ record d { title = (cond b (edit_text c d) d).title; body = (cond b (edit_text c d) d).body }))
+    go true e = inr (grind_qf (e), grind_qf (e), refl)
+    go false e = inl refl
+
+-- What a PATCH by `p` does to a row that `q` sees. `t` says whether `p` may reach the documents that `q` reads.
+abbrev pub edited : User → Bool → ℕ → Patch → Visible → Visible
+edited p t target c v =
+    cond (eqb v.id target && (eqb v.owner p.id && t) && only_text c)
+      (record v { title = or_else c.title v.title; body = or_else c.body v.body })
+      v
+
+-- `p`'s right to edit a document that `q` reads can be told from the row that `q` has.
+abbrev pub Reach : List Rule → User → User → Bool → Type 0
+Reach pol p q t = (m : Meta) → can_read pol q m ≡ true → eqb m.owner p.id && can_read pol p m ≡ eqb m.owner p.id && t
+
+patch_view : (pol : List Rule) (p q : User) (t : Bool) → Reach pol p q t → (target : ℕ) (c : Patch) (db : List Doc)
+    → view pol q (map ((reference pol).patch p target c) db) ≡ map (edited p t target c) (view pol q db)
+patch_view pol p q t reach target c [] = refl
+patch_view pol p q t reach target c (d ∷ ds) =
+    ap (λ m. cond (can_read pol q m) (project pol q (write d) ∷ view pol q (map write ds)) (view pol q (map write ds)))
+      (same_meta (may_edit pol p target d && only_text c))
+    ∙ go (patch_view pol p q t reach target c ds) (can_read pol q (meta d)) refl
+  where
+    write : Doc → Doc
+    write = (reference pol).patch p target c
+    same_meta : (b : Bool) → meta (cond b (edit_text c d) d) ≡ meta d
+    same_meta true = refl
+    same_meta false = refl
+    row : (b : Bool) → project pol q (cond b (edit_text c d) d)
+        ≡ cond b (record (project pol q d) { title = or_else c.title d.title; body = or_else c.body d.body })
+            (project pol q d)
+    row true = refl
+    row false = refl
+    may : can_read pol q (meta d) ≡ true
+        → may_edit pol p target d && only_text c ≡ (eqb d.id target && (eqb d.owner p.id && t) && only_text c)
+    may r = grind_qf only (reach (meta d) r)
+    go : view pol q (map write ds) ≡ map (edited p t target c) (view pol q ds)
+        → (b : Bool) → can_read pol q (meta d) ≡ b
+        → cond b (project pol q (write d) ∷ view pol q (map write ds)) (view pol q (map write ds))
+        ≡ map (edited p t target c) (cond b (project pol q d ∷ view pol q ds) (view pol q ds))
+    go rest true r =
+        ap (λ v. v ∷ view pol q (map write ds))
+          (row (may_edit pol p target d && only_text c)
+            ∙ ap (λ b. cond b (record (project pol q d) { title = or_else c.title d.title; body = or_else c.body d.body })
+                (project pol q d)) (may r))
+        ∙ ap (λ vs. edited p t target c (project pol q d) ∷ vs) rest
+    go rest false r = rest
+
+pub reach_NIp : (pol : List Rule) (t : User → User → Bool) → ((p q : User) → Reach pol p q (t p q))
+    → NIp pol (reference pol)
+reach_NIp pol t reach p q target c db db' same =
+    patch_view pol p q (t p q) (reach p q) target c db
+    ∙ ap (map (edited p (t p q) target c)) same
+    ∙ sym (patch_view pol p q (t p q) (reach p q) target c db')
+
+-- ---------------------------------------------------------------- finding one's own document
+
+-- With unique ids, a document that passes the test is the one that its id finds.
+pub rows_lookup : (keep : Meta → Bool) (cut : Doc → Visible) → ((d : Doc) → (cut d).id ≡ d.id)
+    → (db : List Doc) (d : Doc) → Unique db → In d db → keep (meta d) ≡ true
+    → lookup d.id (rows keep cut db) ≡ found (cut d)
+rows_lookup keep cut same [] d u h k = absurd h
+rows_lookup keep cut same (e ∷ ds) d u (inl here) k =
+    ap (λ b. lookup d.id (cond b (cut e ∷ rows keep cut ds) (rows keep cut ds))) (ap (λ x. keep (meta x)) (sym here) ∙ k)
+    ∙ ap (λ b. cond b (found (cut e)) (lookup d.id (rows keep cut ds)))
+        ((eqb-eq-true_iff (cut e).id d.id).1 (same e ∙ ap (λ x. x.id) (sym here)))
+    ∙ ap (λ x. found (cut x)) (sym here)
+rows_lookup keep cut same (e ∷ ds) d u (inr there) k =
+    go (rows_lookup keep cut same ds d u.1 there k) (keep (meta e)) (eqb (cut e).id d.id) refl
+  where
+    go : lookup d.id (rows keep cut ds) ≡ found (cut d) → (b c : Bool) → eqb (cut e).id d.id ≡ c
+        → lookup d.id (cond b (cut e ∷ rows keep cut ds) (rows keep cut ds)) ≡ found (cut d)
+    go rest false c q = rest
+    go rest true true q = absurd (u.0 d there (sym (sym (same e) ∙ (eqb-eq-true_iff (cut e).id d.id).0 q)))
+    go rest true false q = ap (λ b. cond b (found (cut e)) (lookup d.id (rows keep cut ds))) q ∙ rest
+
+-- A policy under which owners read and admins see notes makes a useful server.
+pub reference_WIT : (pol : List Rule)
+    → ((p : User) (m : Meta) → m.owner ≡ p.id → m.tenant ≡ p.tenant → can_read pol p m ≡ true)
+    → ((p : User) (m : Meta) → p.role ≡ admin → m.tenant ≡ p.tenant → can_see_note pol p m ≡ true)
+    → WIT (reference pol)
+reference_WIT pol owners admins =
+    record {
+      owner_reads = λ p db d u i o t.
+          (project pol p d,
+            rows_lookup (can_read pol p) (project pol p) (λ e. refl) db d u i (owners p (meta d) o t),
+            refl);
+      admin_reads = λ p db d u i r t.
+          (project pol p d,
+            rows_lookup (can_read pol p) (project pol p) (λ e. refl) db d u i
+              (note_needs_read pol p (meta d) (admins p (meta d) r t)),
+            ap (λ b. cond b (some d.note) none) (admins p (meta d) r t))
+    }

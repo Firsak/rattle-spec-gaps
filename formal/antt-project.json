@@ -1,0 +1,8 @@
+{
+  "name": "overlay",
+  "mounts": {
+    "std": "../.toolchain/rattle/antt/lib",
+    "native": "../.toolchain/rattle/antt/lib/native"
+  },
+  "native-extensions": ["nat"]
+}

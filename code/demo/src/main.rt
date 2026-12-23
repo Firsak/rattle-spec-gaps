@@ -1,0 +1,130 @@
+//! Shows what five people learn from one service, and what its operator sees. The program is proved safe, and it calls
+//! each function of `claims` and `service_claims`, so that its verdict covers those contracts, the server's and the
+//! service's.
+
+#![targets("x86_64-linux")]
+
+use server::{Asked, Change, Doc, Outcome, Req, Resp, Role, User};
+use service::{handle, Draft, Entry, Log, Reply, Request, Sessions, Store};
+use std::str;
+
+/// Anybody could guess these. Real ones have to be random.
+const ANN: [u8; 32] = [1; 32];
+const BOB: [u8; 32] = [2; 32];
+const CID: [u8; 32] = [3; 32];
+const DEE: [u8; 32] = [4; 32];
+const EVE: [u8; 32] = [5; 32];
+const NEW: [u8; 32] = [6; 32];
+
+fn text(bytes: &[u8]) -> &str {
+    match str::from_utf8(bytes) {
+        Ok(it) => it,
+        Err(_) => "(not text)",
+    }
+}
+
+fn plan(note: &[u8]) -> Draft {
+    let mut shared = Vec::new();
+    shared.push(11);
+    Draft { tenant: 1, owner: 10, shared, title: b"plan".to_vec(), body: b"merge in May".to_vec(), note: note.to_vec() }
+}
+
+fn doc(note: &[u8]) -> Doc {
+    let Draft { tenant, owner, shared, title, body, note } = plan(note);
+    Doc { id: 1, tenant, owner, shared, title, body, note }
+}
+
+#[unconfined]
+fn say(name: &str, reply: &Reply) {
+    match reply {
+        Reply::NotSignedIn => println!("{}: not signed in", name),
+        Reply::Answer(Resp::Found(it)) => match &it.note {
+            Some(note) => println!("{}: {}, {}, note: {}", name, text(&it.title), text(&it.body), text(note)),
+            None => println!("{}: {}, {}", name, text(&it.title), text(&it.body)),
+        },
+        Reply::Answer(Resp::Missing) => println!("{}: no such document", name),
+        Reply::Answer(Resp::Listing(_, count)) => println!("{}: {} documents", name, count),
+        Reply::Told(Outcome::Saved) => println!("{}: saved", name),
+        Reply::Told(Outcome::ReadOnly) => println!("{}: not saved, they only read it", name),
+        Reply::Told(Outcome::NotThere) => println!("{}: not saved, no such document", name),
+    }
+}
+
+#[unconfined]
+fn main() {
+    let (mut sessions, mut store, mut log) = service_claims::start();
+    let _ = service_claims::sign_in(&mut sessions, ANN, User { id: 10, tenant: 1, role: Role::Member });
+    let _ = service_claims::sign_in(&mut sessions, BOB, User { id: 11, tenant: 1, role: Role::Member });
+    let _ = service_claims::sign_in(&mut sessions, CID, User { id: 12, tenant: 1, role: Role::Member });
+    let _ = service_claims::sign_in(&mut sessions, DEE, User { id: 13, tenant: 1, role: Role::Admin });
+    let _ = service_claims::sign_in(&mut sessions, EVE, User { id: 20, tenant: 2, role: Role::Admin });
+
+    // The two stores differ only in a note, which Bob may not see. `ask_twice` promises him one answer.
+    let (mut other, mut second) = (Store::new(), Log::new());
+    let _ = service_claims::add(&mut store, plan(b"fire Bob"));
+    let _ = other.add(plan(b"promote Bob"));
+
+    let read = Request::Read(Req::Get(1));
+    say("Ann, the owner", &service_claims::ask(&sessions, &mut store, &mut log, &ANN, &read));
+    let (one, two) =
+        service_claims::ask_twice(&sessions, &sessions, &mut store, &mut other, &mut log, &mut second, &BOB, &read);
+    say("Bob, who has a share", &one);
+    say("Bob, if the note were kind", &two);
+    say("Cid, a colleague", &service_claims::ask(&sessions, &mut store, &mut log, &CID, &read));
+    say("Dee, their admin", &handle(&sessions, &mut store, &mut log, &DEE, &read));
+    say("Eve, another company's admin", &handle(&sessions, &mut store, &mut log, &EVE, &read));
+    say("Somebody", &handle(&sessions, &mut store, &mut log, &NEW, &read));
+
+    let change = Change { title: Some(b"mine".to_vec()), body: None };
+    say("Bob saves", &handle(&sessions, &mut store, &mut log, &BOB, &Request::Save(1, change)));
+    let change = Change { title: Some(b"the plan".to_vec()), body: None };
+    say("Ann saves", &handle(&sessions, &mut store, &mut log, &ANN, &Request::Save(1, change)));
+    say("Bob, afterwards", &handle(&sessions, &mut store, &mut log, &BOB, &read));
+    say("Ann searches", &handle(&sessions, &mut store, &mut log, &ANN, &Request::Read(Req::Search(None))));
+
+    service_claims::sign_out(&mut sessions, &ANN);
+    say("Ann, signed out", &handle(&sessions, &mut store, &mut log, &ANN, &read));
+    let again = service_claims::sign_in(&mut sessions, ANN, User { id: 20, tenant: 2, role: Role::Admin });
+    println!("Ann's old token is given to Eve: {}", again);
+    match (store.add(plan(b"")), store.add(plan(b""))) {
+        (Some(one), Some(two)) => println!("Two more documents get the ids {} and {}", one, two),
+        _ => println!("There are no ids left"),
+    }
+
+    println!("The operator sees:");
+    for &entry in service_claims::lines(&log) {
+        match entry {
+            Entry::Stranger => println!("  somebody who isn't signed in"),
+            Entry::Read(line) => match line.asked {
+                Asked::One(id) => println!("  {} of company {} read {}: {}", line.who, line.tenant, id, line.status),
+                Asked::Search => println!("  {} of company {} searched: {}", line.who, line.tenant, line.status),
+            },
+            Entry::Save(line) => println!("  {} of company {} saved {}: {}", line.who, line.tenant, line.target, line.status),
+        }
+    }
+    of_the_server();
+}
+
+/// The claims about the server alone, which believes any `User`.
+#[unconfined]
+fn of_the_server() {
+    let bob = User { id: 11, tenant: 1, role: Role::Member };
+    let (mut db, mut other) = (Vec::new(), Vec::new());
+    db.push(doc(b"fire Bob"));
+    other.push(doc(b"promote Bob"));
+    if let (Resp::Found(one), Resp::Found(two)) = claims::ask_twice(&bob, &db, &other, &Req::Get(1)) {
+        println!("The server alone, two notes: {} and {}", text(&one.body), text(&two.body));
+    }
+    if let Resp::Listing(_, count) = claims::search(&bob, &db, Some(b"fire Bob".to_vec())) {
+        println!("The server alone, a search for the note: {} documents", count);
+    }
+    let change = Change { title: Some(b"mine".to_vec()), body: None };
+    if let (Outcome::ReadOnly, Outcome::ReadOnly) = claims::save_twice(&bob, &mut db, &mut other, 1, &change) {
+        if let Resp::Found(it) = claims::get(&bob, &db, 1) {
+            println!("The server alone, after Bob's save: {}", text(&it.title));
+        }
+    }
+    let (none, one) = (Resp::Listing(Vec::new(), 0), Resp::Listing(Vec::new(), 1));
+    let (first, second) = claims::log_two_searches(&bob, None, Some(b"fire Bob".to_vec()), &none, &one);
+    println!("The server alone, the log of two searches: {} and {}", first.status, second.status);
+}

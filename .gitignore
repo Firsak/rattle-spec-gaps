@@ -1,0 +1,13 @@
+.toolchain/
+**/target/
+__pycache__/
+.cache/
+.omc/
+bazel-*
+# Copies that tools/plant.py makes and removes
+code/planted/
+# Local translations of the texts and pictures
+*.ru.md
+*.ru.html
+docs/img/ru.json
+docs/img/ru/

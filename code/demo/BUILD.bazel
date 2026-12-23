@@ -1,0 +1,14 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+# A library's contract is to be relied on only in a program that has a verdict, and this is one.
+rattle_binary(
+    name = "demo",
+    logic = "//code:logic",
+    deps = [
+        "//code/claims",
+        "//code/server",
+        "//code/service",
+        "//code/service_claims",
+        "@rattle//library/std",
+    ],
+)

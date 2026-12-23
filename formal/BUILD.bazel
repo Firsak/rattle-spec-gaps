@@ -1,0 +1,7 @@
+load("@rattle//bazel:antt.bzl", "antt_library")
+
+# formal/check.sh is what checks this library, with two kernels. Here it only lends its sources to code/.
+antt_library(
+    name = "overlay",
+    deps = [],
+)

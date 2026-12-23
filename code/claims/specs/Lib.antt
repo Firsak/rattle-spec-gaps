@@ -1,0 +1,117 @@
+-- What is promised, from the policy in formal/ and the server's types alone.
+from Prim.Native.Nat use ℕ
+from Rattle.server.types use Admin, Change, Doc, Found, Item, Listing, Member, Missing, Resp, Role, User, Visible
+from native.Bool use eqb, ltb
+from native.List use length
+from overlay.Docs use docs
+from overlay.Model use In, Meta
+use overlay.Model as model
+from overlay.Policy use can_read, can_see_note
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- How the server's specs come to these, with proofs.
+pub mod Lemmas
+
+abbrev pub role : Role → model.Role
+role Member = model.member
+role Admin = model.admin
+
+abbrev pub person : User → model.User
+person p = record { id = p.id; tenant = p.tenant; role = role p.role }
+
+abbrev pub about : Doc → Meta
+about d = record { id = d.id; tenant = d.tenant; owner = d.owner; shared = d.shared }
+
+abbrev pub Reads : User → Doc → Type 0
+Reads p d = can_read docs (person p) (about d) ≡ true
+
+abbrev pub Hidden : User → Doc → Type 0
+Hidden p d = can_read docs (person p) (about d) ≡ false
+
+-- What `p` may see of a document: these fields and no others, and the note only if the policy shows it to them.
+abbrev pub row : User → Doc → Visible
+row p d =
+    record {
+      id = d.id;
+      owner = d.owner;
+      title = d.title;
+      body = d.body;
+      note = cond (can_see_note docs (person p) (about d)) (some d.note) none
+    }
+
+-- What `p` may see of a database.
+abbrev pub seen : User → List Doc → List Visible
+seen p [] = []
+seen p (d ∷ ds) = cond (can_read docs (person p) (about d)) (row p d ∷ seen p ds) (seen p ds)
+
+-- Two databases that `p` can't tell apart. They may differ in what `p` can't see, and in how much of that there is.
+abbrev pub Alike : User → List Doc → List Doc → Type 0
+Alike p one other = seen p one ≡ seen p other
+
+-- What a GET may give.
+abbrev pub Got : User → List Doc → ℕ → Resp → Type 0
+Got p db i (Found v) = (d : Doc) × In d db × (d.id ≡ i) × Reads p d × (v ≡ row p d)
+Got p db i Missing = (d : Doc) → In d db → d.id ≡ i → Hidden p d
+Got p db i (Listing items count) = ⊥
+
+-- The two texts are one, byte by byte.
+abbrev pub equal : List ℕ → List ℕ → Bool
+equal [] [] = true
+equal [] (y ∷ ys) = false
+equal (x ∷ xs) [] = false
+equal (x ∷ xs) (y ∷ ys) = eqb x y && equal xs ys
+
+-- A search with a text is for documents whose title or body is that text. One with none is for all. It looks only at what
+-- the caller sees.
+abbrev pub fits : Option (List ℕ) → Visible → Bool
+fits none v = true
+fits (some t) v = equal t v.title || equal t v.body
+
+abbrev pub wanted : Option (List ℕ) → List Visible → List Item
+wanted q [] = []
+wanted q (v ∷ vs) = cond (fits q v) (record { id = v.id; title = v.title } ∷ wanted q vs) (wanted q vs)
+
+-- By title, byte by byte, where a text comes before any longer one that starts with it. Those with one title stay in the
+-- order of the database. This is settled, since an order that is left open can tell a secret.
+abbrev pub no_later : List ℕ → List ℕ → Bool
+no_later [] ys = true
+no_later (x ∷ xs) [] = false
+no_later (x ∷ xs) (y ∷ ys) = ltb x y || (eqb x y && no_later xs ys)
+
+abbrev pub put : Item → List Item → List Item
+put x [] = [ x ]
+put x (y ∷ ys) = cond (no_later x.title y.title) (x ∷ y ∷ ys) (y ∷ put x ys)
+
+abbrev pub in_order : List Item → List Item
+in_order [] = []
+in_order (x ∷ xs) = put x (in_order xs)
+
+-- What a search gives, and how many that is.
+abbrev pub Listed : User → List Doc → Option (List ℕ) → Resp → Type 0
+Listed p db q a = a ≡ Listing (in_order (wanted q (seen p db))) (length (wanted q (seen p db)))
+
+abbrev pub or_else : Option (List ℕ) → List ℕ → List ℕ
+or_else none old = old
+or_else (some new) old = new
+
+-- What a save may do to each document: nothing, or put the caller's text into a document of their own.
+abbrev pub Kept : User → ℕ → Change → List Doc → List Doc → Type 0
+Kept p target c [] [] = Unit {0}
+Kept p target c [] (e ∷ es) = ⊥
+Kept p target c (d ∷ ds) [] = ⊥
+Kept p target c (d ∷ ds) (e ∷ es) =
+    ((e ≡ d)
+          ⊎ ((d.id ≡ target)
+              × (d.owner ≡ p.id)
+              × Reads p d
+              × (e ≡ record d { title = or_else c.title d.title; body = or_else c.body d.body })))
+        × Kept p target c ds es
+
+abbrev pub IsListing : Resp → Type 0
+IsListing (Found v) = ⊥
+IsListing (Listing items count) = Unit {0}
+IsListing Missing = ⊥

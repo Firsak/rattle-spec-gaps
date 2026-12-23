@@ -1,0 +1,9 @@
+"""The security overlay: the AnTT model in formal/, and the server in code/."""
+
+module(name = "rattle_overlay")
+
+bazel_dep(name = "rattle")
+local_path_override(
+    module_name = "rattle",
+    path = ".toolchain/rattle/rattle",
+)

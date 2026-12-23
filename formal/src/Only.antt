@@ -1,0 +1,119 @@
+-- How much freedom the contract leaves: none but the cache key. `Meant` leaves none either: each policy that meets it
+-- decides as `docs` does. So what is still wrong is wrong in the definitions that the contract names, or in the model.
+from Prim.Native.Nat use ℕ
+from overlay.Contract use Allowed, Contract, Meant
+from overlay.ContractProofs use docs_meant
+from overlay.Docs use docs
+from overlay.Model use Doc, Meta, Role, User, admin, member, meta
+from overlay.Policy use Rule, can_read, can_see_note, note_needs_read
+from overlay.Server use Patch, Req, Resp, Server, answer, edit_text, may_edit, only_text, reference
+from overlay.Specs use Answers, Event
+from overlay.Survivors use mallory, rename
+from overlay.View use project, view
+from overlay.Worlds use alice, private
+from std.Bool use Bool, cond, false, false≢true, true, ◌&&◌
+from std.List use List, [], map, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---------------------------------------------------------------- servers
+
+allowed : (pol : List Rule) (p : User) (target : ℕ) (c : Patch) (d : Doc)
+    → may_edit pol p target d && only_text c ≡ true → Allowed pol p target c d
+allowed pol p target c d h = (grind_qf (h), grind_qf (h), grind_qf (h), grind_qf (h))
+
+is_allowed : (pol : List Rule) (p : User) (target : ℕ) (c : Patch) (d : Doc) → Allowed pol p target c d
+    → may_edit pol p target d && only_text c ≡ true
+is_allowed pol p target c d h = grind_qf (h.0, h.1, h.2, h.3)
+
+-- Two servers that meet the contract of one policy differ in nothing but the key.
+pub only_reference : (pol : List Rule) (s : Server) → Contract pol s
+    → ((p : User) (db : List Doc) (r : Req) → s.respond p db r ≡ (reference pol).respond p db r)
+        × ((p : User) (r : Req) (a : Resp) → s.line p r a ≡ (reference pol).line p r a)
+        × ((p : User) (target : ℕ) (c : Patch) (d : Doc) → s.patch p target c d ≡ (reference pol).patch p target c d)
+only_reference pol s h = (h.reads, h.logs, writes)
+  where
+    writes : (p : User) (target : ℕ) (c : Patch) (d : Doc) → s.patch p target c d ≡ (reference pol).patch p target c d
+    writes p target c d = go (may_edit pol p target d && only_text c) refl
+      where
+        go : (b : Bool) → may_edit pol p target d && only_text c ≡ b → s.patch p target c d ≡ cond b (edit_text c d) d
+        go true e = h.saves p target c d (allowed pol p target c d e)
+        go false e = h.keeps p target c d (λ a. absurd (false≢true (sym e ∙ is_allowed pol p target c d a)))
+
+-- And the key can't be seen: each answer, cached or not, is the reference's.
+pub key_unseen : (pol : List Rule) (s : Server) → Contract pol s
+    → (w : ℕ → List Doc) (past : List Event) (now : ℕ) (p : User) (r : Req) (a : Resp)
+    → Answers s w past now p r a → a ≡ answer (view pol p (w now)) r
+key_unseen pol s h w past now p r a got = h.current w past now p r a got ∙ h.reads p (w now) r
+
+-- ---------------------------------------------------------------- policies
+
+role_case : (r : Role) → (r ≡ member) ⊎ (r ≡ admin)
+role_case member = inl refl
+role_case admin = inr refl
+
+reads_too : (a b : List Rule) → Meant a → Meant b → (p : User) (m : Meta) → can_read a p m ≡ true → can_read b p m ≡ true
+reads_too a b ha hb p m r = go (role_case p.role)
+  where
+    same : m.tenant ≡ p.tenant
+    same = ha.stp.tenants_apart p m r
+    go : (p.role ≡ member) ⊎ (p.role ≡ admin) → can_read b p m ≡ true
+    go (inr boss) = note_needs_read b p m (hb.stp.admins_see_notes p m boss same)
+    go (inl plain) =
+        elim (ha.stp.members_need_a_share p m plain r) [
+          | inl mine ↦ hb.stp.owner_reads p m mine same
+          | inr given ↦ hb.share_reads p m given same
+        ]
+
+notes_too : (a b : List Rule) → Meant a → Meant b → (p : User) (m : Meta)
+    → can_see_note a p m ≡ true → can_see_note b p m ≡ true
+notes_too a b ha hb p m n = go (role_case p.role)
+  where
+    go : (p.role ≡ member) ⊎ (p.role ≡ admin) → can_see_note b p m ≡ true
+    go (inr boss) = hb.stp.admins_see_notes p m boss (ha.stp.tenants_apart p m (note_needs_read a p m n))
+    go (inl plain) = absurd (false≢true (sym (ha.stp.notes_for_admins p m plain) ∙ n))
+
+both_ways : (x y : Bool) → (x ≡ true → y ≡ true) → (y ≡ true → x ≡ true) → x ≡ y
+both_ways true y f g = sym (f refl)
+both_ways false true f g = g refl
+both_ways false false f g = refl
+
+-- `Meant` has one solution: each policy that meets it decides as `docs` does.
+pub only_docs : (pol : List Rule) → Meant pol → (p : User) (m : Meta)
+    → (can_read pol p m ≡ can_read docs p m) × (can_see_note pol p m ≡ can_see_note docs p m)
+only_docs pol h p m =
+    (both_ways _ _ (reads_too pol docs h docs_meant p m) (reads_too docs pol docs_meant h p m),
+      both_ways _ _ (notes_too pol docs h docs_meant p m) (notes_too docs pol docs_meant h p m))
+
+pub only_view : (pol : List Rule) → Meant pol → (p : User) (db : List Doc) → view pol p db ≡ view docs p db
+only_view pol h p [] = refl
+only_view pol h p (d ∷ ds) =
+    ap (λ b. cond b (project pol p d ∷ view pol p ds) (view pol p ds)) (only_docs pol h p (meta d)).0
+    ∙ ap (λ n. cond (can_read docs p (meta d))
+          (record { id = d.id; owner = d.owner; title = d.title; body = d.body; note = cond n (some d.note) none }
+            ∷ view pol p ds)
+          (view pol p ds)) (only_docs pol h p (meta d)).1
+    ∙ ap (λ vs. cond (can_read docs p (meta d)) (project docs p d ∷ vs) vs) (only_view pol h p ds)
+
+-- ---------------------------------------------------------------- the log
+
+-- Alice is user 1 of tenant 1 and Mallory is user 1 of tenant 2. The log tells them apart, which it did not do until
+-- the second review: a line had no tenant.
+pub log_tells_tenants : (s : Server) → Contract docs s → (r : Req) (a : Resp) → s.line alice r a ≡ s.line mallory r a → ⊥
+log_tells_tenants s h r a e =
+    absurd (omega (ap (λ l. l.tenant) (sym (h.logs alice r a) ∙ e ∙ h.logs mallory r a)))
+
+-- ---------------------------------------------------------------- an epoch that a PATCH forgot to move
+
+abbrev pub title_first : List Doc → ℕ
+title_first [] = 0
+title_first (d ∷ ds) = d.title
+
+-- `FRESH` speaks of histories `w : ℕ → List Doc`. One epoch before and after a PATCH is no such history, so `current`
+-- says nothing about a deployment that forgets to move it, and there the cache serves the old text.
+pub not_a_history : (s : Server) → Contract docs s → (w : ℕ → List Doc) → w 0 ≡ [ private ]
+    → w 0 ≡ map (s.patch alice 10 rename) [ private ] → ⊥
+not_a_history s h w before after =
+    absurd (omega (ap title_first (sym before ∙ after
+      ∙ ap (λ d. [ d ]) (h.saves alice 10 rename private (refl, refl, refl, refl)))))

@@ -1,0 +1,18 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+# This one has to be refused.
+rattle_binary(
+    name = "narrow_plain",
+    const_eval = True,
+    tags = ["manual"],
+    deps = ["@rattle//library/std"],
+)
+
+# As it was reported.
+rattle_binary(
+    name = "narrow_plain.unproved",
+    const_eval = True,
+    proved = False,
+    tags = ["manual"],
+    deps = ["@rattle//library/std"],
+)

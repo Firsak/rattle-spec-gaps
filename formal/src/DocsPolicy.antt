@@ -1,0 +1,74 @@
+-- The policy says what it is meant to say. Then the facts that hold even of the four wrong policies.
+from Prim.Native.Nat use ℕ
+from native.Bool use eqb
+from overlay.Docs use docs
+from overlay.Laws use Reach
+from overlay.Model use Meta, Role, User, admin, member
+from overlay.Policy use Rule, admin_role, can_read, can_see_note
+from overlay.Specs use STP
+from overlay.Twins use p1, p2, p3, p4
+from std.List use List
+from std.Bool use Bool, false, true
+from std.Path use ap, ◌≡◌
+
+is_member : {r : Role} → r ≡ member → admin_role r ≡ false
+is_member h = ap admin_role h
+
+is_an_admin : {r : Role} → r ≡ admin → admin_role r ≡ true
+is_an_admin h = ap admin_role h
+
+pub docs_STP : STP docs
+docs_STP =
+    record {
+      tenants_apart = λ p m h. grind_qf (h);
+      notes_for_admins = λ p m h. grind_qf (is_member h);
+      owner_reads = λ p m o t. grind_qf (o, t);
+      members_need_a_share = λ p m r h. grind_qf (is_member r, h);
+      admins_see_notes = λ p m r t. grind_qf (is_an_admin r, t)
+    }
+
+abbrev pub Apart : List Rule → Type 0
+Apart pol = (p : User) (m : Meta) → can_read pol p m ≡ true → m.tenant ≡ p.tenant
+
+pub p2_apart : Apart p2
+p2_apart p m h = grind_qf (h)
+
+pub p3_apart : Apart p3
+p3_apart p m h = grind_qf (h)
+
+pub p4_apart : Apart p4
+p4_apart p m h = grind_qf (h)
+
+-- Owners read, and a tenant's admins see notes.
+abbrev pub Useful : List Rule → Type 0
+Useful pol =
+    ((p : User) (m : Meta) → m.owner ≡ p.id → m.tenant ≡ p.tenant → can_read pol p m ≡ true)
+        × ((p : User) (m : Meta) → p.role ≡ admin → m.tenant ≡ p.tenant → can_see_note pol p m ≡ true)
+
+pub p1_reads : Useful p1
+p1_reads = (λ p m o t. grind_qf (o, t), λ p m r t. grind_qf (is_an_admin r, t))
+
+pub p2_reads : Useful p2
+p2_reads = (λ p m o t. grind_qf (o, t), λ p m r t. grind_qf (is_an_admin r, t))
+
+pub p4_reads : Useful p4
+p4_reads = (λ p m o t. grind_qf (o, t), λ p m r t. grind_qf (is_an_admin r, t))
+
+-- Whether `p` may edit a document that `q` reads: the document is `p`'s, and they are in one tenant.
+abbrev pub one_tenant : User → User → Bool
+one_tenant p q = eqb q.tenant p.tenant
+
+pub docs_reach : (p q : User) → Reach docs p q (one_tenant p q)
+docs_reach p q m r = grind_qf (r)
+
+pub p1_reach : (p q : User) → Reach p1 p q true
+p1_reach p q m r = grind_qf (r)
+
+pub p2_reach : (p q : User) → Reach p2 p q (one_tenant p q)
+p2_reach p q m r = grind_qf (r)
+
+pub p3_reach : (p q : User) → Reach p3 p q false
+p3_reach p q m r = grind_qf (r)
+
+pub p4_reach : (p q : User) → Reach p4 p q (one_tenant p q)
+p4_reach p q m r = grind_qf (r)

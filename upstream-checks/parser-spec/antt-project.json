@@ -1,0 +1,12 @@
+{
+  "name": "parserspec",
+  "mounts": {
+    "Rattle.syntax.specs": "../../.toolchain/rattle/rattle/reference/mounts/syntax",
+    "Rattle.syntax.types": "../../.toolchain/rattle/rattle/reference/mounts/syntax_types",
+    "Rattle.base.specs": "../../.toolchain/rattle/rattle/reference/mounts/base",
+    "RattleLemmas": "../../.toolchain/rattle/rattle/reference/mounts/lemmas",
+    "native": "../../.toolchain/rattle/antt/lib/native",
+    "std": "../../.toolchain/rattle/antt/lib"
+  },
+  "native-extensions": ["nat", "char", "string"]
+}

@@ -1,0 +1,59 @@
+//! What the server's caller may rely on. Each function here calls the server's own, and its contract is about that code.
+//!
+//! These contracts are written from the policy in formal/ and from the server's types, and don't name the server's specs.
+//! So a server whose specs were changed along with its code, or whose contract was pointed at other specs, has to break
+//! one of these. They don't say all that the server does: nothing here speaks of the log's line for a GET, or of whether
+//! what a save tells is true. code/service_claims does, for the service.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use server::{Asked, Change, Doc, Line, Outcome, Req, Resp, User};
+
+/// Noninterference. Two databases that differ only in what the caller may not see, or in how much of that there is, give
+/// the same answer.
+pub fn ask_twice(caller: &User, one: &[Doc], other: &[Doc], request: &Req) -> (Resp, Resp)
+    ensures { specs.Alike caller.now one.now other.now → result.0 ≡ result.1 }
+{
+    (server::respond(caller, one, request), server::respond(caller, other, request))
+}
+
+/// A document that is given out is in the database, has the id that was asked for, and may be read by the caller. Its
+/// text is the document's, and it has the note if the caller may see notes. If none is given out, there is none to give.
+pub fn get(caller: &User, db: &[Doc], id: u32) -> Resp
+    ensures { specs.Got caller.now db.now id result }
+{
+    server::respond(caller, db, &Req::Get(id))
+}
+
+/// A search lists what it is for and the caller may read, all of it and nothing else, by title.
+pub fn search(caller: &User, db: &[Doc], query: Option<Vec<u8>>) -> Resp
+    ensures { specs.Listed caller.now db.now query result }
+{
+    server::respond(caller, db, &Req::Search(query))
+}
+
+/// A save touches only the caller's own documents with that id, and in them the title and the body. What it says back is
+/// the same for two databases that look alike to the caller.
+pub fn save_twice(caller: &User, one: &mut [Doc], other: &mut [Doc], target: u32, change: &Change) -> (Outcome, Outcome)
+    ensures narrow { specs.Kept caller.now target change.now one.old one.new }
+    ensures narrow_too { specs.Kept caller.now target change.now other.old other.new }
+    ensures quiet { specs.Alike caller.now one.old other.old → result.0 ≡ result.1 }
+{
+    (server::save(caller, one, target, change), server::save(caller, other, target, change))
+}
+
+/// Two searches by one person, with whatever words and answers, leave the same line.
+pub fn log_two_searches(
+    caller: &User,
+    one: Option<Vec<u8>>,
+    other: Option<Vec<u8>>,
+    first: &Resp,
+    second: &Resp,
+) -> (Line, Line)
+    requires { specs.IsListing first.now × specs.IsListing second.now }
+    ensures same { result.0 ≡ result.1 }
+    ensures who { (result.0.who ≡ caller.now.id) × (result.0.tenant ≡ caller.now.tenant) }
+{
+    (server::log_line(caller, &Req::Search(one), first), server::log_line(caller, &Req::Search(other), second))
+}

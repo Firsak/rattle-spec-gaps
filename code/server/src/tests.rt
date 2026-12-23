@@ -1,0 +1,164 @@
+//! Expected answers, written out and not computed. The code is proved to meet the specs, so what these test is the specs.
+
+use super::*;
+
+const ACME: u32 = 1;
+const GLOBEX: u32 = 2;
+
+fn user(id: u32, tenant: u32, role: Role) -> User {
+    User { id, tenant, role }
+}
+
+/// Ann (10) owns the plan and has shared it with Bob (11). Cid (12) is their colleague, and Dee (13) their admin.
+/// Eve (20) is an admin of another company.
+fn db() -> Vec<Doc> {
+    let mut docs = Vec::new();
+    let mut shared = Vec::new();
+    shared.push(11);
+    docs.push(Doc { id: 1, tenant: ACME, owner: 10, shared, title: copy(b"plan"), body: copy(b"merge"), note: copy(b"fire Bob") });
+    docs.push(Doc { id: 2, tenant: GLOBEX, owner: 20, shared: Vec::new(), title: copy(b"memo"), body: copy(b"buy ACME"), note: Vec::new() });
+    docs.push(Doc { id: 3, tenant: ACME, owner: 10, shared: Vec::new(), title: copy(b"diary"), body: copy(b"merge"), note: Vec::new() });
+    docs
+}
+
+/// 0 for a missing document, 1 for one with no note, and 2 for one with its note.
+fn sees(caller: &User, id: u32) -> u8 {
+    match respond(caller, &db(), &Req::Get(id)) {
+        Resp::Missing => 0,
+        Resp::Found(it) => match it.note {
+            None => 1,
+            Some(_) => 2,
+        },
+        Resp::Listing(_, _) => 9,
+    }
+}
+
+#[test]
+#[partial]
+fn each_sees_their_own() {
+    assert!(sees(&user(10, ACME, Role::Member), 1) == 1);
+    assert!(sees(&user(11, ACME, Role::Member), 1) == 1);
+    assert!(sees(&user(12, ACME, Role::Member), 1) == 0);
+    assert!(sees(&user(13, ACME, Role::Admin), 1) == 2);
+}
+
+#[test]
+#[partial]
+fn nobody_reads_across_tenants() {
+    assert!(sees(&user(20, GLOBEX, Role::Admin), 1) == 0);
+    assert!(sees(&user(13, ACME, Role::Admin), 2) == 0);
+    // The ids of two companies' people may be equal.
+    assert!(sees(&user(10, GLOBEX, Role::Member), 1) == 0);
+}
+
+/// The count, and then the ids in their order.
+fn listed(caller: &User, text: &[u8]) -> Vec<usize> {
+    let mut ids = Vec::new();
+    if let Resp::Listing(items, count) = respond(caller, &db(), &Req::Search(Some(copy(text)))) {
+        ids.push(count);
+        for item in &items {
+            ids.push(item.id as usize);
+        }
+    }
+    ids
+}
+
+fn is(ids: &[usize], expected: &[usize]) -> bool {
+    ids == expected
+}
+
+#[test]
+#[partial]
+fn a_search_counts_only_what_is_seen() {
+    // By title: the diary comes before the plan, though it is later in the database.
+    assert!(is(&listed(&user(10, ACME, Role::Member), b"merge"), &[2, 3, 1]));
+    assert!(is(&listed(&user(11, ACME, Role::Member), b"merge"), &[1, 1]));
+    assert!(is(&listed(&user(12, ACME, Role::Member), b"merge"), &[0]));
+    // Not even an admin finds a document by its note.
+    assert!(is(&listed(&user(13, ACME, Role::Admin), b"fire Bob"), &[0]));
+}
+
+fn told(caller: &User, id: u32) -> u8 {
+    let mut docs = db();
+    let change = Change { title: Some(copy(b"new")), body: None };
+    match save(caller, &mut docs, id, &change) {
+        Outcome::Saved => 2,
+        Outcome::ReadOnly => 1,
+        Outcome::NotThere => 0,
+    }
+}
+
+#[test]
+#[partial]
+fn only_the_owner_saves() {
+    assert!(told(&user(10, ACME, Role::Member), 1) == 2);
+    assert!(told(&user(11, ACME, Role::Member), 1) == 1);
+    assert!(told(&user(13, ACME, Role::Admin), 1) == 1);
+    assert!(told(&user(12, ACME, Role::Member), 1) == 0);
+    assert!(told(&user(20, GLOBEX, Role::Admin), 1) == 0);
+}
+
+#[test]
+#[partial]
+fn a_save_changes_what_it_names() {
+    let mut docs = db();
+    let ann = user(10, ACME, Role::Member);
+    let _ = save(&ann, &mut docs, 1, &Change { title: Some(copy(b"new")), body: None });
+    match respond(&ann, &docs, &Req::Get(1)) {
+        Resp::Found(it) => assert!(same(&it.title, b"new") && same(&it.body, b"merge")),
+        _ => assert!(false),
+    }
+    match respond(&ann, &docs, &Req::Get(3)) {
+        Resp::Found(it) => assert!(same(&it.title, b"diary")),
+        _ => assert!(false),
+    }
+}
+
+#[test]
+#[partial]
+fn a_save_with_no_title_keeps_the_old_one() {
+    let mut docs = db();
+    let ann = user(10, ACME, Role::Member);
+    let _ = save(&ann, &mut docs, 1, &Change { title: None, body: Some(copy(b"split")) });
+    match respond(&ann, &docs, &Req::Get(1)) {
+        Resp::Found(it) => assert!(same(&it.title, b"plan") && same(&it.body, b"split")),
+        _ => assert!(false),
+    }
+}
+
+/// The status, after a check of who, where and what: the id that was asked for, or none for a search.
+fn logged(caller: &User, request: &Req, id: Option<u32>) -> u16 {
+    let line = log_line(caller, request, &respond(caller, &db(), request));
+    let right = match line.asked {
+        Asked::One(it) => match id {
+            Some(wanted) => it == wanted,
+            None => false,
+        },
+        Asked::Search => id.is_none(),
+    };
+    if right && line.who == caller.id && line.tenant == caller.tenant { line.status } else { 0 }
+}
+
+#[test]
+#[partial]
+fn the_log_tells_a_status_and_no_count() {
+    let bob = user(11, ACME, Role::Member);
+    assert!(logged(&bob, &Req::Get(1), Some(1)) == 200);
+    assert!(logged(&bob, &Req::Get(3), Some(3)) == 404);
+    // Bob finds one document by the first text, and none by the second. The operator can't tell which.
+    assert!(logged(&bob, &Req::Search(Some(copy(b"merge"))), None) == 200);
+    assert!(logged(&bob, &Req::Search(Some(copy(b"fire Bob"))), None) == 200);
+}
+
+#[test]
+#[partial]
+fn a_listing_keeps_documents_with_one_title() {
+    let ann = user(10, ACME, Role::Member);
+    let mut docs = db();
+    let _ = save(&ann, &mut docs, 3, &Change { title: Some(copy(b"plan")), body: None });
+    match respond(&ann, &docs, &Req::Search(None)) {
+        // Both are called "plan" now, and they come in the database's order.
+        Resp::Listing(items, count) => assert!(count == 2 && items.len() == 2 && items[0].id == 1 && items[1].id == 3),
+        _ => assert!(false),
+    }
+}

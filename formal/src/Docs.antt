@@ -1,0 +1,10 @@
+-- The policy of the document service. This is the text that a person has to agree with.
+from overlay.Policy use Rule, basic, forbid, full, is_admin, is_shared, other_tenant, owns, permit
+from std.List use List, [], ◌∷◌
+
+abbrev pub docs : List Rule
+docs =
+    [ permit owns basic          -- owners read their documents
+    , permit is_shared basic     -- so do those they share with
+    , permit is_admin full       -- admins read all, with notes; the tenant is left to the next line on purpose
+    , forbid other_tenant ]      -- nobody reads across tenants

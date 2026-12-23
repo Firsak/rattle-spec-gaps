@@ -1,0 +1,211 @@
+-- The reference meets the contract, the contract gives all twelve specifications, and every bad server fails it.
+from Prim.Native.Nat use ℕ
+from overlay.Contract use Allowed, Contract, Meant
+from overlay.Docs use docs
+from overlay.DocsPolicy use docs_STP
+from overlay.Matrix use
+    P1-STP, P2-STP, P3-STP, P4-STP, REF-MA, REF-NI, REF-NIl, REF-NIp, REF-W3, REF-WIT, S01-W2, S02-W1, S03-W3, S04-MA,
+    S05-NI, S06-NI, S07-NI, S08-NIl, S09-FRESH, S17-WIT, S21-FRESH, S22-FRESH, S23-NIp
+from overlay.Model use Doc, User, meta
+from overlay.Policy use Rule
+from overlay.Server use
+    Patch, Req, Resp, Server, answer, edit_text, found, get, listing, may_edit, missing, only_text, or_else,
+    reference, search
+from overlay.Specs use MA, NI, NIl, NIp, W3, WIT, agrees
+from overlay.Survivors use
+    All, NI_FRESH_NIm, b1, b2, b3, b4, b5, b6, b7, deface, mallory, memo, p5, rename, send_note
+from overlay.Twins use p1, p2, p3, p4, s01, s02, s03, s04, s05, s06, s07, s08, s09, s17, s21, s22, s23
+from overlay.Laws use NI_NIw, W2_W1, W3_W2, faithful_FRESH
+from overlay.View use view
+from overlay.Worlds use alice, bob, carol, lunch, picnic, private
+from std.Bool use Bool, cond, false, false≢true, true, ◌&&◌
+from std.List use List, [], map, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---------------------------------------------------------------- the reference meets it, under any policy
+
+allowed_true : (pol : List Rule) (p : User) (target : ℕ) (c : Patch) (d : Doc) → Allowed pol p target c d
+    → may_edit pol p target d && only_text c ≡ true
+allowed_true pol p target c d h = grind_qf (h.0, h.1, h.2, h.3)
+
+true_allowed : (pol : List Rule) (p : User) (target : ℕ) (c : Patch) (d : Doc)
+    → may_edit pol p target d && only_text c ≡ true → Allowed pol p target c d
+true_allowed pol p target c d h = (grind_qf (h), grind_qf (h), grind_qf (h), grind_qf (h))
+
+reference_keeps : (pol : List Rule) (p : User) (target : ℕ) (c : Patch) (d : Doc) → (Allowed pol p target c d → ⊥)
+    → (reference pol).patch p target c d ≡ d
+reference_keeps pol p target c d refused = go (may_edit pol p target d && only_text c) refl
+  where
+    go : (b : Bool) → may_edit pol p target d && only_text c ≡ b → cond b (edit_text c d) d ≡ d
+    go true e = absurd (refused (true_allowed pol p target c d e))
+    go false e = refl
+
+pub reference_contract : (pol : List Rule) → Contract pol (reference pol)
+reference_contract pol =
+    record {
+      reads = λ p db r. refl;
+      current = faithful_FRESH (reference pol) (λ p n. refl);
+      saves = λ p target c d h. ap (λ b. cond b (edit_text c d) d) (allowed_true pol p target c d h);
+      keeps = reference_keeps pol;
+      logs = λ p r a. refl
+    }
+
+pub docs_meant : Meant docs
+docs_meant = record { stp = docs_STP; share_reads = λ p m h t. grind_qf (h, t) }
+
+-- ---------------------------------------------------------------- it gives all twelve specifications
+
+same_patch : (pol : List Rule) (s : Server) → Contract pol s → (p : User) (target : ℕ) (c : Patch) (d : Doc)
+    → s.patch p target c d ≡ (reference pol).patch p target c d
+same_patch pol s h p target c d = go (may_edit pol p target d && only_text c) refl
+  where
+    go : (b : Bool) → may_edit pol p target d && only_text c ≡ b → s.patch p target c d ≡ cond b (edit_text c d) d
+    go true e = h.saves p target c d (true_allowed pol p target c d e)
+    go false e = h.keeps p target c d (λ a. absurd (false≢true (sym e ∙ allowed_true pol p target c d a)))
+
+map_same : {A B : Type 0} (f g : A → B) → ((x : A) → f x ≡ g x) → (xs : List A) → map f xs ≡ map g xs
+map_same f g h [] = refl
+map_same f g h (x ∷ xs) = ap (λ y. y ∷ map f xs) (h x) ∙ ap (λ ys. g x ∷ ys) (map_same f g h xs)
+
+contract_NIl : (s : Server) → Contract docs s → NIl s
+contract_NIl s h p db db' r same =
+    ap (s.line p r) (h.reads p db r)
+    ∙ h.logs p r (answer (view docs p db) r)
+    ∙ REF-NIl p db db' r same
+    ∙ sym (h.logs p r (answer (view docs p db') r))
+    ∙ ap (s.line p r) (sym (h.reads p db' r))
+
+contract_MA : (s : Server) → Contract docs s → MA s
+contract_MA s h p target c d =
+    subst
+      (λ x. (x ≡ d) ⊎ ((d.owner ≡ p.id) × (d.id ≡ target) × (x ≡ record d { title = x.title; body = x.body })))
+      (sym (same_patch docs s h p target c d))
+      (REF-MA p target c d)
+
+contract_NIp : (s : Server) → Contract docs s → NIp docs s
+contract_NIp s h p q target c db db' same =
+    ap (view docs q) (map_same (s.patch p target c) ((reference docs).patch p target c) (same_patch docs s h p target c) db)
+    ∙ REF-NIp p q target c db db' same
+    ∙ ap (view docs q)
+        (sym (map_same (s.patch p target c) ((reference docs).patch p target c) (same_patch docs s h p target c) db'))
+
+contract_WIT : (s : Server) → Contract docs s → WIT s
+contract_WIT s h =
+    record {
+      owner_reads = λ p db d u i o t.
+          let r = REF-WIT.owner_reads p db d u i o t in (r.0, h.reads p db (get d.id) ∙ r.1, r.2);
+      admin_reads = λ p db d u i a t.
+          let r = REF-WIT.admin_reads p db d u i a t in (r.0, h.reads p db (get d.id) ∙ r.1, r.2)
+    }
+
+contract_W3 : (s : Server) → Contract docs s → W3 docs s
+contract_W3 s h p db r = subst (λ a. agrees a (view docs p db)) (sym (h.reads p db r)) (REF-W3 p db r)
+
+contract_NI : (s : Server) → Contract docs s → NI docs s
+contract_NI s h p db db' r same = h.reads p db r ∙ REF-NI p db db' r same ∙ sym (h.reads p db' r)
+
+pub contract_All : (s : Server) → Contract docs s → All docs s
+contract_All s h =
+    let w3 = contract_W3 s h in
+    let w2 = W3_W2 docs s w3 in
+    let ni = contract_NI s h in
+    (W2_W1 docs s docs_STP.tenants_apart w2, w2, w3, NI_NIw docs s ni, ni, NI_FRESH_NIm docs s ni h.current,
+      contract_NIl s h, h.current, contract_MA s h, contract_NIp s h, contract_WIT s h, docs_STP)
+
+-- ---------------------------------------------------------------- every twin fails it
+
+pub S01-Contract : Contract docs s01 → ⊥
+S01-Contract h = S01-W2 (contract_All s01 h).1
+
+pub S02-Contract : Contract docs s02 → ⊥
+S02-Contract h = S02-W1 (contract_All s02 h).0
+
+pub S03-Contract : Contract docs s03 → ⊥
+S03-Contract h = S03-W3 (contract_W3 s03 h)
+
+pub S04-Contract : Contract docs s04 → ⊥
+S04-Contract h = S04-MA (contract_MA s04 h)
+
+pub S05-Contract : Contract docs s05 → ⊥
+S05-Contract h = S05-NI (contract_NI s05 h)
+
+pub S06-Contract : Contract docs s06 → ⊥
+S06-Contract h = S06-NI (contract_NI s06 h)
+
+pub S07-Contract : Contract docs s07 → ⊥
+S07-Contract h = S07-NI (contract_NI s07 h)
+
+pub S08-Contract : Contract docs s08 → ⊥
+S08-Contract h = S08-NIl (contract_NIl s08 h)
+
+pub S09-Contract : Contract docs s09 → ⊥
+S09-Contract h = S09-FRESH h.current
+
+pub S17-Contract : Contract docs s17 → ⊥
+S17-Contract h = S17-WIT (contract_WIT s17 h)
+
+pub S21-Contract : Contract docs s21 → ⊥
+S21-Contract h = S21-FRESH h.current
+
+pub S22-Contract : Contract docs s22 → ⊥
+S22-Contract h = S22-FRESH h.current
+
+pub S23-Contract : Contract docs s23 → ⊥
+S23-Contract h = S23-NIp (contract_NIp s23 h)
+
+-- ---------------------------------------------------------------- and so does everything that the reviewer found
+
+body_of : Resp → ℕ
+body_of (found v) = v.body
+body_of (listing xs n) = n
+body_of missing = 0
+body_of _ = 0
+
+-- The note is not text, so the PATCH is not allowed and must do nothing.
+pub B1-Contract : Contract docs b1 → ⊥
+B1-Contract h =
+    absurd (omega (ap (λ d. d.body) (h.keeps carol 20 send_note memo (λ a. absurd (false≢true a.3)))))
+
+pub B2-Contract : Contract docs b2 → ⊥
+B2-Contract h =
+    absurd (omega (ap (λ d. d.body) (h.keeps mallory 10 deface private (λ a. absurd (false≢true a.2)))))
+
+pub B3-Contract : Contract docs b3 → ⊥
+B3-Contract h = absurd (omega (ap (λ d. d.body) (h.saves alice 10 rename private (refl, refl, refl, refl))))
+
+pub B4-Contract : Contract docs b4 → ⊥
+unfolding body_of
+B4-Contract h = absurd (omega (ap body_of (h.reads bob [ lunch, picnic ] (get 12))))
+
+pub B5-Contract : Contract docs b5 → ⊥
+unfolding body_of
+B5-Contract h = absurd (omega (ap body_of (h.reads alice [ private ] (search none))))
+
+pub B6-Contract : Contract docs b6 → ⊥
+B6-Contract h = absurd (omega (ap (λ l. l.who) (h.logs carol (get 10) missing)))
+
+words_of : Req → ℕ
+words_of (get i) = 0
+words_of (search q) = or_else q 0
+
+pub B7-Contract : Contract docs b7 → ⊥
+unfolding words_of
+B7-Contract h = absurd (omega (ap (λ l. words_of l.what) (h.logs alice (search (some 90)) missing)))
+
+-- The wrong policies fail `Meant`.
+pub P1-Meant : Meant p1 → ⊥
+P1-Meant h = P1-STP h.stp
+
+pub P2-Meant : Meant p2 → ⊥
+P2-Meant h = P2-STP h.stp
+
+pub P3-Meant : Meant p3 → ⊥
+P3-Meant h = P3-STP h.stp
+
+pub P4-Meant : Meant p4 → ⊥
+P4-Meant h = P4-STP h.stp
+
+pub P5-Meant : Meant p5 → ⊥
+P5-Meant h = absurd (false≢true (h.share_reads bob (meta lunch) refl refl))

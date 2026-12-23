@@ -1,0 +1,8 @@
+[package]
+name = "spec_gap_lab"
+version = "0.1.0"
+edition = "2021"
+description = "Type-level security patterns (parse-don't-validate, proof tokens, view-only egress, Secret<T>) and their bypasses"
+license = "Apache-2.0"
+
+[dependencies]

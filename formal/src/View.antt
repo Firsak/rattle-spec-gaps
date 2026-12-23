@@ -1,0 +1,62 @@
+-- The view: everything one person may see of the database, field by field.
+-- It is a whitelist. A new column of `Doc` stays invisible until someone adds it to `Visible`.
+from Prim.Native.Nat use ℕ
+from overlay.Model use Doc, In, Meta, User, meta
+from overlay.Policy use Rule, can_read, can_see_note
+from std.Bool use Bool, cond, false, false≢true, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub record Visible : Type 0 where
+  pub id : ℕ
+  pub owner : ℕ
+  pub title : ℕ
+  pub body : ℕ
+  pub note : Option ℕ
+
+-- The documents that pass a test on their metadata, each cut down to a row.
+abbrev pub rows : (Meta → Bool) → (Doc → Visible) → List Doc → List Visible
+rows keep cut [] = []
+rows keep cut (d ∷ ds) = cond (keep (meta d)) (cut d ∷ rows keep cut ds) (rows keep cut ds)
+
+abbrev pub project : List Rule → User → Doc → Visible
+project pol p d =
+    record {
+      id = d.id;
+      owner = d.owner;
+      title = d.title;
+      body = d.body;
+      note = cond (can_see_note pol p (meta d)) (some d.note) none
+    }
+
+abbrev pub view : List Rule → User → List Doc → List Visible
+view pol p db = rows (can_read pol p) (project pol p) db
+
+-- Nothing gets in by accident: each row is a document that passed the test.
+pub rows_sound : (keep : Meta → Bool) (cut : Doc → Visible) (db : List Doc) (v : Visible)
+    → In v (rows keep cut db) → (d : Doc) × In d db × (keep (meta d) ≡ true) × (v ≡ cut d)
+rows_sound keep cut [] v h = absurd h
+rows_sound keep cut (d ∷ ds) v h = go (rows_sound keep cut ds v) (keep (meta d)) refl h
+  where
+    go : (In v (rows keep cut ds) → (e : Doc) × In e ds × (keep (meta e) ≡ true) × (v ≡ cut e))
+        → (b : Bool) → keep (meta d) ≡ b
+        → In v (cond b (cut d ∷ rows keep cut ds) (rows keep cut ds))
+        → (e : Doc) × In e (d ∷ ds) × (keep (meta e) ≡ true) × (v ≡ cut e)
+    go rest true e (inl here) = (d, inl refl, e, here)
+    go rest true e (inr there) = let r = rest there in (r.0, inr r.1, r.2, r.3)
+    go rest false e i = let r = rest i in (r.0, inr r.1, r.2, r.3)
+
+-- And nothing that passes is left out.
+pub rows_complete : (keep : Meta → Bool) (cut : Doc → Visible) (db : List Doc) (d : Doc)
+    → In d db → keep (meta d) ≡ true → In (cut d) (rows keep cut db)
+rows_complete keep cut [] d h k = absurd h
+rows_complete keep cut (e ∷ ds) d h k = go (λ i. rows_complete keep cut ds d i k) (keep (meta e)) refl h
+  where
+    go : (In d ds → In (cut d) (rows keep cut ds)) → (b : Bool) → keep (meta e) ≡ b → (d ≡ e) ⊎ In d ds
+        → In (cut d) (cond b (cut e ∷ rows keep cut ds) (rows keep cut ds))
+    go rest true q (inl same) = inl (ap cut same)
+    go rest true q (inr there) = inr (rest there)
+    go rest false q (inl same) = absurd (false≢true (sym q ∙ ap (λ x. keep (meta x)) (sym same) ∙ k))
+    go rest false q (inr there) = rest there

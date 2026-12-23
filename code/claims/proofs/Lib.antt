@@ -1,0 +1,47 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.claims.crate.needs use
+    ask_twice-returns-goal, get-returns-goal, search-returns-goal, save_twice-returns-clause-narrow-goal,
+    save_twice-returns-clause-narrow_too-goal, save_twice-returns-clause-quiet-goal
+from Rattle.claims.specs.Lemmas.Facts use alike_views, gets, keeps, lists
+use Rattle.claims.specs as claims
+from Rattle.server.specs use answer, outcome
+from std.Path use ap, subst, sym, ◌∙◌
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+pub ask_twice-returns {𝓁} : ask_twice-returns-goal {𝓁}
+ask_twice-returns known alike =
+    known.respond.ensures.value
+      ∙ ap (λ v. answer v known.args.request.now) (alike_views known.args.caller.now known.args.one.now known.args.other.now alike)
+      ∙ sym known.respond-2.ensures.value
+
+pub get-returns {𝓁} : get-returns-goal {𝓁}
+get-returns known =
+    subst (claims.Got known.args.caller.now known.args.db.now known.args.id) (sym known.respond.ensures.value)
+      (gets known.args.caller.now known.args.db.now known.args.id)
+
+pub search-returns {𝓁} : search-returns-goal {𝓁}
+search-returns known =
+    subst (claims.Listed known.args.caller.now known.args.db.now known.args.query) (sym known.respond.ensures.value)
+      (lists known.args.caller.now known.args.db.now known.args.query)
+
+pub save_twice-returns-clause-narrow {𝓁} : save_twice-returns-clause-narrow-goal {𝓁}
+save_twice-returns-clause-narrow known =
+    subst (claims.Kept known.args.caller.now known.args.target known.args.change.now known.args.one.old)
+      (sym (known.end-one ∙ known.save.ensures.saves))
+      (keeps known.args.caller.now known.args.target known.args.change.now known.args.one.old)
+
+pub save_twice-returns-clause-narrow_too {𝓁} : save_twice-returns-clause-narrow_too-goal {𝓁}
+save_twice-returns-clause-narrow_too known =
+    subst (claims.Kept known.args.caller.now known.args.target known.args.change.now known.args.other.old)
+      (sym (known.end-other ∙ known.save-2.ensures.saves))
+      (keeps known.args.caller.now known.args.target known.args.change.now known.args.other.old)
+
+pub save_twice-returns-clause-quiet {𝓁} : save_twice-returns-clause-quiet-goal {𝓁}
+save_twice-returns-clause-quiet known alike =
+    known.save.ensures.tells
+      ∙ ap (outcome known.args.caller.now known.args.target)
+          (alike_views known.args.caller.now known.args.one.old known.args.other.old alike)
+      ∙ sym known.save-2.ensures.tells

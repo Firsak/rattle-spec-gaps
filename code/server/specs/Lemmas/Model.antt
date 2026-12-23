@@ -1,0 +1,204 @@
+-- The code's specs against the model in formal/. There a text is a number, so `code` says which number a text is.
+-- Nothing is asked of `code`, except that a search needs different texts to have different numbers (`Tells`). Such a
+-- numbering exists: see `number_tells`.
+-- What isn't compared: the order of a search, since no numbering of texts keeps the order of bytes, and what a save tells
+-- the caller, which the model doesn't have. `Meaning` has theorems on both.
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌≤◌
+from Rattle.server.specs use
+    about, answer, asked, edited, found, line, lookup, matches, may_edit, may_read, may_see_note, or_else, person, row, same,
+    saved_one, status, view
+from Rattle.server.types use
+    Asked, Change, Doc, Found, Get, Item, Listing, Missing, One, Req, Resp, Search, User, Visible
+use Rattle.server.types as types
+from native.Bool use eqb
+from native.List use length, length-map
+from overlay.Docs use docs
+use overlay.Model as model
+use overlay.Server as server
+use overlay.View as views
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], map, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+mod _ (code : List ℕ → ℕ) where
+
+  abbrev pub text : Option (List ℕ) → Option ℕ
+  text none = none
+  text (some t) = some (code t)
+
+  abbrev pub doc : Doc → model.Doc
+  doc d =
+      record {
+        id = d.id;
+        tenant = d.tenant;
+        owner = d.owner;
+        shared = d.shared;
+        title = code d.title;
+        body = code d.body;
+        note = code d.note
+      }
+
+  abbrev pub visible : Visible → views.Visible
+  visible v = record { id = v.id; owner = v.owner; title = code v.title; body = code v.body; note = text v.note }
+
+  -- The rows that a caller sees are the model's rows.
+  pub view_is_the_models : (p : User) (db : List Doc)
+      → views.view docs (person p) (map doc db) ≡ map visible (view p db)
+  view_is_the_models p [] = refl
+  view_is_the_models p (d ∷ ds) = go (may_read p d) (may_see_note p d) refl (view_is_the_models p ds)
+    where
+      go : (b n : Bool) → may_see_note p d ≡ n → views.view docs (person p) (map doc ds) ≡ map visible (view p ds)
+          → cond b (views.project docs (person p) (doc d) ∷ views.view docs (person p) (map doc ds))
+                (views.view docs (person p) (map doc ds))
+              ≡ map visible (cond b (row p d ∷ view p ds) (view p ds))
+      go false n e rest = rest
+      go true true e rest = rw (rest, e) refl
+      go true false e rest = rw (rest, e) refl
+
+  -- So is the answer to a GET.
+  abbrev pub item : Item → server.Item
+  item x = record { id = x.id; title = code x.title }
+
+  abbrev pub one : Resp → server.Resp
+  one (Found v) = server.found (visible v)
+  one (Listing items count) = server.listing (map item items) count
+  one Missing = server.missing
+
+  lookup_is : (i : ℕ) (vs : List Visible) → server.lookup i (map visible vs) ≡ one (lookup i vs)
+  lookup_is i [] = refl
+  lookup_is i (v ∷ vs) = go (eqb v.id i) (lookup_is i vs)
+    where
+      go : (b : Bool) → server.lookup i (map visible vs) ≡ one (lookup i vs)
+          → cond b (server.found (visible v)) (server.lookup i (map visible vs)) ≡ one (cond b (Found v) (lookup i vs))
+      go true rest = refl
+      go false rest = rest
+
+  pub get_is_the_models : (p : User) (db : List Doc) (i : ℕ)
+      → server.answer (views.view docs (person p) (map doc db)) (server.get i) ≡ one (answer (view p db) (Get i))
+  get_is_the_models p db i = ap (server.lookup i) (view_is_the_models p db) ∙ lookup_is i (view p db)
+
+  -- A search finds the documents that the model's does, and as many. `sort` then puts them in order: `sort_keeps`.
+  abbrev pub Tells : Type 0
+  Tells = (a b : List ℕ) → eqb (code a) (code b) ≡ same a b
+
+  found_is : Tells → (q : Option (List ℕ)) (vs : List Visible)
+      → map server.item (server.select (text q) (map visible vs)) ≡ map item (found q vs)
+  found_is h q [] = refl
+  found_is h q (v ∷ vs) = go (matches q v.title v.body) (agree q) (found_is h q vs)
+    where
+      agree : (r : Option (List ℕ)) → server.hits (text r) (visible v) ≡ matches r v.title v.body
+      agree none = refl
+      agree (some t) = rw (h t v.title, h t v.body) refl
+      go : (b : Bool) → server.hits (text q) (visible v) ≡ b
+          → map server.item (server.select (text q) (map visible vs)) ≡ map item (found q vs)
+          → map server.item (server.select (text q) (visible v ∷ map visible vs))
+              ≡ map item (cond b (record { id = v.id; title = v.title } ∷ found q vs) (found q vs))
+      go true e rest = rw (e, rest) refl
+      go false e rest = rw (e, rest) refl
+
+  pub found_is_the_models : Tells → (p : User) (db : List Doc) (q : Option (List ℕ))
+      → map server.item (server.select (text q) (views.view docs (person p) (map doc db)))
+          ≡ map item (found q (view p db))
+  found_is_the_models h p db q =
+      ap (λ v. map server.item (server.select (text q) v)) (view_is_the_models p db) ∙ found_is h q (view p db)
+
+  pub count_is_the_models : Tells → (p : User) (db : List Doc) (q : Option (List ℕ))
+      → length (server.select (text q) (views.view docs (person p) (map doc db))) ≡ length (found q (view p db))
+  count_is_the_models h p db q =
+      sym (length-map (server.select (text q) (views.view docs (person p) (map doc db))) server.item)
+        ∙ ap length (found_is_the_models h p db q)
+        ∙ length-map (found q (view p db)) item
+
+  -- The log's line is the model's line.
+  abbrev pub req : Req → server.Req
+  req (Get i) = server.get i
+  req (Search q) = server.search (text q)
+
+  abbrev pub what : Asked → server.Req
+  what (One i) = server.get i
+  what types.Asked.Search = server.search none
+
+  pub line_is_the_models : (p : User) (r : Req) (a : Resp)
+      → (server.reference docs).line (person p) (req r) (one a)
+          ≡ record {
+              who = (line p r a).who;
+              tenant = (line p r a).tenant;
+              what = what (line p r a).asked;
+              status = (line p r a).status;
+              extra = none
+            }
+  line_is_the_models p r a = go r a
+    where
+      go : (s : Req) (b : Resp)
+          → (server.reference docs).line (person p) (req s) (one b)
+              ≡ record {
+                  who = p.id;
+                  tenant = p.tenant;
+                  what = what (asked s);
+                  status = status b;
+                  extra = none
+                }
+      go (Get i) (Found v) = refl
+      go (Get i) (Listing items count) = refl
+      go (Get i) Missing = refl
+      go (Search q) (Found v) = refl
+      go (Search q) (Listing items count) = refl
+      go (Search q) Missing = refl
+
+  -- A save is the model's PATCH, with a body that names a title and a body only.
+  abbrev pub patch : Change → server.Patch
+  patch c = record { title = text c.title; body = text c.body; owner = none; tenant = none; note = none }
+
+  text_after : (t : Option (List ℕ)) (old : List ℕ) → server.or_else (text t) (code old) ≡ code (or_else t old)
+  text_after none old = refl
+  text_after (some t) old = refl
+
+  pub save_is_the_models : (p : User) (target : ℕ) (c : Change) (d : Doc)
+      → (server.reference docs).patch (person p) target (patch c) (doc d)
+          ≡ doc (saved_one p target c d)
+  save_is_the_models p target c d =
+      let same_choice : (server.may_edit docs (person p) target (doc d) && true) ≡ may_edit p target d = grind_qf in
+      ap (λ b. cond b (server.edit_text (patch c) (doc d)) (doc d)) same_choice ∙ go (may_edit p target d)
+    where
+      go : (b : Bool) → cond b (server.edit_text (patch c) (doc d)) (doc d) ≡ doc (cond b (edited c d) d)
+      go false = refl
+      go true = rw (text_after c.title d.title, text_after c.body d.body) refl
+
+-- A numbering that tells all texts apart: the byte x before a text n becomes 2^x * (2n + 1).
+double : ℕ → ℕ → ℕ
+double zero n = n
+double (suc x) n = 2 * double x n
+
+pub number : List ℕ → ℕ
+number [] = 0
+number (x ∷ xs) = double x (2 * number xs + 1)
+
+double-apart : (x y a b : ℕ) → double x (2 * a + 1) ≡ double y (2 * b + 1) → (x ≡ y) × (a ≡ b)
+unfolding double
+double-apart zero zero a b h = (refl, omega h)
+double-apart zero (suc y) a b h = absurd (omega h)
+double-apart (suc x) zero a b h = absurd (omega h)
+double-apart (suc x) (suc y) a b h = let r = double-apart x y a b (omega h) in (ap suc r.0, r.1)
+
+double-positive : (x a : ℕ) → 1 ≤ double x (2 * a + 1)
+unfolding double
+double-positive zero a = omega
+double-positive (suc x) a = omega (double-positive x a)
+
+pub number_tells : Tells number
+unfolding number
+number_tells [] [] = refl
+number_tells [] (y ∷ b) = grind (double-positive y (number b))
+number_tells (x ∷ a) [] = grind (double-positive x (number a))
+number_tells (x ∷ a) (y ∷ b) =
+    go (eqb (double x (2 * number a + 1)) (double y (2 * number b + 1))) refl (number_tells a b)
+  where
+    go : (r : Bool) → eqb (double x (2 * number a + 1)) (double y (2 * number b + 1)) ≡ r
+        → eqb (number a) (number b) ≡ same a b
+        → r ≡ (eqb x y && same a b)
+    go true e rest =
+        let equal : double x (2 * number a + 1) ≡ double y (2 * number b + 1) = grind only (e) in
+        let parts = double-apart x y (number a) (number b) equal in
+        grind only (parts.0, parts.1, rest)
+    go false e rest = grind only (e, rest)

@@ -1,0 +1,104 @@
+-- What is promised of the service, from the policy in formal/ and from the types alone.
+from Prim.Native.Nat use ℕ
+pub from Rattle.claims.specs use Alike
+from Rattle.claims.specs use Got, Hidden, Listed, Reads, or_else
+from Rattle.server.types use
+    Asked, Change, Doc, Found, Get, Listing, Missing, NotThere, One, Outcome, ReadOnly, Req, Saved, Search, User
+use Rattle.server.types as server
+pub from Rattle.service.types use Closed, NotSignedIn, Open, Unknown
+from Rattle.service.types use Answer, Draft, Entry, Pass, Reply, Request, Stranger, Told
+use Rattle.service.types as types
+from RattleGenerated.Prelude use ⊤
+from overlay.Model use In
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+
+-- Two databases look alike to whom the token stands for. To a stranger, any two do.
+abbrev pub AlikeTo : Pass → List Doc → List Doc → Type 0
+AlikeTo Unknown one other = ⊤
+AlikeTo Closed one other = ⊤
+AlikeTo (Open p) one other = Alike p one other
+
+-- Both logs got one line, and the same.
+abbrev pub SameLine : (first first' second second' : List Entry) → Type 0
+SameLine first first' second second' = (l : Entry) × (first' ≡ first ++ [ l ]) × (second' ≡ second ++ [ l ])
+
+-- The line in the log, from the reply that the caller got.
+abbrev pub status : Reply → ℕ
+status NotSignedIn = 401
+status (Answer (Found v)) = 200
+status (Answer (Listing items count)) = 200
+status (Answer Missing) = 404
+status (Told Saved) = 200
+status (Told ReadOnly) = 403
+status (Told NotThere) = 404
+
+abbrev pub asked : Req → Asked
+asked (Get i) = One i
+asked (Search q) = server.Asked.Search
+
+abbrev pub line_for : Pass → Request → Reply → Entry
+line_for Unknown r a = Stranger
+line_for Closed r a = Stranger
+line_for (Open p) (types.Request.Read r) a =
+    types.Entry.Read (record { who = p.id; tenant = p.tenant; asked = asked r; status = status a })
+line_for (Open p) (types.Request.Save target c) a =
+    types.Entry.Save (record { who = p.id; tenant = p.tenant; target = target; status = status a })
+
+abbrev pub written : Change → Doc → Doc
+written c d = record d { title = or_else c.title d.title; body = or_else c.body d.body }
+
+-- `p` may change this one.
+abbrev pub Theirs : User → ℕ → Doc → Type 0
+Theirs p target d = (d.id ≡ target) × (d.owner ≡ p.id) × Reads p d
+
+-- What a save does to the database, by what it tells. `Saved`: one document of theirs has the text, in its place, and no
+-- other has changed. `ReadOnly`: nothing has, they see it and may not change it. `NotThere`: nothing has, and they see
+-- none with that id, whether there is one or not.
+abbrev pub SaveRight : User → ℕ → Change → List Doc → List Doc → Outcome → Type 0
+SaveRight p target c old new Saved =
+    (before : List Doc)
+        × (d : Doc)
+        × (after : List Doc)
+        × (old ≡ before ++ (d ∷ after))
+        × (new ≡ before ++ (written c d ∷ after))
+        × Theirs p target d
+SaveRight p target c old new ReadOnly =
+    (new ≡ old)
+        × ((d : Doc) × In d old × (d.id ≡ target) × Reads p d)
+        × ((d : Doc) → In d old → Theirs p target d → ⊥)
+SaveRight p target c old new NotThere = (new ≡ old) × ((d : Doc) → In d old → d.id ≡ target → Hidden p d)
+
+-- All that a request may do, by what the token opens and what was asked. `Got` and `Listed` are in code/claims.
+abbrev pub Right : Pass → Request → List Doc → List Doc → Reply → Type 0
+Right Unknown r old new a = (a ≡ NotSignedIn) × (new ≡ old)
+Right Closed r old new a = (a ≡ NotSignedIn) × (new ≡ old)
+Right (Open p) (types.Request.Read (Get i)) old new (Answer a) = (new ≡ old) × Got p old i a
+Right (Open p) (types.Request.Read (Search q)) old new (Answer a) = (new ≡ old) × Listed p old q a
+Right (Open p) (types.Request.Read r) old new NotSignedIn = ⊥
+Right (Open p) (types.Request.Read r) old new (Told o) = ⊥
+Right (Open p) (types.Request.Save target c) old new (Told o) = SaveRight p target c old new o
+Right (Open p) (types.Request.Save target c) old new NotSignedIn = ⊥
+Right (Open p) (types.Request.Save target c) old new (Answer a) = ⊥
+
+abbrev pub Nobodys : ℕ → List Doc → Type 0
+Nobodys i db = (d : Doc) → In d db → d.id ≡ i → ⊥
+
+-- No two documents have one id.
+abbrev pub Unique : List Doc → Type 0
+Unique [] = ⊤
+Unique (d ∷ ds) = Nobodys d.id ds × Unique ds
+
+-- The document that is made of a draft.
+abbrev pub numbered : ℕ → Draft → Doc
+numbered i d =
+    record {
+      id = i;
+      tenant = d.tenant;
+      owner = d.owner;
+      shared = d.shared;
+      title = d.title;
+      body = d.body;
+      note = d.note
+    }

@@ -1,0 +1,4 @@
+-- What the contracts mean for security. Nothing in the contracts depends on these.
+pub mod Meaning
+-- The code's specs are the model that formal/ proves things about.
+pub mod Model
