@@ -381,12 +381,12 @@ def order() -> str:
 
 
 def clock() -> str:
-    """How long it takes to refuse a guess, in ms; the scale is 6 px for 1 ms."""
+    """How long it takes to refuse a guess, in ms, from tools/timing.py; the scale is 3.4 px for 1 ms."""
     out = []
-    for y, title, fill, stops, times in ((40, "A server that stops at the first wrong letter", ORANGE, True, (2.3, 35.8)), (190, "The server here, which always reads the whole key", BLUE, False, (7.2, 7.3))):
+    for y, title, fill, stops, times in ((40, "A server that stops at the first wrong letter", ORANGE, True, (7.7, 88)), (190, "The server here, which always reads the whole key", BLUE, False, (88, 88))):
         out.append(text(28, y, title, 18, 700, INK, "start"))
         for i, (label, right, ms) in enumerate((("a bad guess", 0, times[0]), ("nearly right", 9, times[1]))):
-            top, wide = y + 18 + i * 44, ms * 6 - 4
+            top, wide = y + 18 + i * 44, ms * 3.4 - 4
             out.append(text(28, top + 21, label, 16, 400, INK, "start"))
             for k in range(10):
                 read = k <= right or not stops
@@ -395,10 +395,10 @@ def clock() -> str:
                     cx, cy = 147 + k * 27, top + 15
                     out.append(path(f"M{cx - 5} {cy} l4 4 l7 -8", GOOD, 2.6) if k < right else path(f"M{cx - 4} {cy - 4} l8 8 M{cx + 4} {cy - 4} l-8 8", BAD, 2.6))
             out += [f'<path d="M440 {top + 4} h{wide:.0f} a4 4 0 0 1 4 4 v14 a4 4 0 0 1 -4 4 h{-wide:.0f} z" fill="{fill}"/>',
-                    text(f"{450 + ms * 6:.0f}", top + 21, f"{ms} " + say("ms"), 16, 700, INK, "start")]
+                    text(f"{450 + ms * 3.4:.0f}", top + 21, f"{ms} " + say("ms"), 16, 700, INK, "start")]
         out.append(path(f"M440 {y + 14} v86", LINE, 1.5))
     out.append(text(28, 326, "Milliseconds for 2000 wrong guesses, in a test that was made to show the difference.\nThe picture shows 10 letters. A real key has 32, and nearly right means 30 of them.", 15, 400, SOFT, "start"))
-    return page(368, "If the server stops at the first wrong letter, a guess that is nearly right takes longer. The server here takes about the same time for any guess", "".join(out))
+    return page(368, "If the server stops at the first wrong letter, a guess that is nearly right takes longer. The server here takes about the same time for both", "".join(out))
 
 
 def checks() -> str:

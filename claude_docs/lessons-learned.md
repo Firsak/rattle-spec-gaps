@@ -35,8 +35,11 @@
 13. **A check needs a control that can fail.** `plant.py` wrote "the lint objects", and the lint objected to every copy,
     because of lines that `plant.py` itself had added. The conclusion turned out to be right, but it hadn't been shown.
 14. **Stopping early when comparing a token passes the full verdict.** The contract is about the value, and the time differs
-    up to 16 times, in a test where every session's token began like the guess. It is a ready example for "Break the spec":
-    the proof, the tests and the lint are silent, and only measuring shows it.
+    about 11 times, in a test where every session's token began like the guess, and by about 1 % with random tokens
+    (`tools/timing.py`). It is a ready example for "Break the spec": the proof, the tests and the lint are silent, and only
+    measuring shows it. A number without the program that gave it is worth nothing: the first one couldn't be repeated.
+    A small gap needs a fair pair of guesses too: at first more random tokens began like one guess than like the other, and
+    that alone was half of the gap.
 15. **A promise with an "if" has to be checked for being empty.** `sign_in` said "if it returned `true`, the session is
     open", and a service that lets nobody in met that. Each prohibition needs a clause saying that what is allowed does
     happen.

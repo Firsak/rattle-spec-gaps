@@ -1,0 +1,84 @@
+//! Measures how long the service takes to refuse wrong tokens. A refusal says the same whatever the guess was, and that is
+//! proved. No contract speaks of its time, so this measures it. `tools/timing.py` runs it and explains the numbers.
+//!
+//! Each line of the output is the time of 2000 refusals: who is signed in, how many bytes of the guess are right, and the
+//! nanoseconds.
+
+#![targets("x86_64-linux")]
+
+use server::{Req, Role, User};
+use service::{handle, Log, Request, Sessions, Store};
+use std::hint::black_box;
+use std::time::Instant;
+
+const SECRET: [u8; 32] = [7; 32];
+
+fn user() -> User {
+    User { id: 10, tenant: 1, role: Role::Member }
+}
+
+/// 2000 sessions whose tokens all begin with the 30 bytes of the secret. It makes the difference as large as it gets.
+fn alike() -> Sessions {
+    let mut sessions = Sessions::new();
+    for high in 0..8u8 {
+        for low in 0..250u8 {
+            let mut token = SECRET;
+            token[30] = high;
+            token[31] = low;
+            let _ = sessions.open(token, user());
+        }
+    }
+    sessions
+}
+
+/// The secret's session, and 1999 whose tokens look random, as they would in real use.
+fn mixed() -> Sessions {
+    let mut sessions = Sessions::new();
+    let _ = sessions.open(SECRET, user());
+    let mut state = 2463534242u32;
+    for _ in 0..1999 {
+        let mut token = [0u8; 32];
+        for byte in &mut token {
+            state = state ^ (state << 13);
+            state = state ^ (state >> 17);
+            state = state ^ (state << 5);
+            *byte = state.to_le_bytes()[1];
+        }
+        let _ = sessions.open(token, user());
+    }
+    sessions
+}
+
+#[unconfined]
+fn refuse(name: &str, right: u8, sessions: &Sessions, guess: &[u8; 32]) {
+    let (mut store, mut log) = (Store::new(), Log::new());
+    let request = Request::Read(Req::Get(1));
+    let start = Instant::now();
+    for _ in 0..2000 {
+        let _ = black_box(handle(black_box(sessions), &mut store, &mut log, black_box(guess), &request));
+    }
+    let time = start.elapsed();
+    println!("{} {} {}", name, right, time.as_nanos());
+}
+
+#[unconfined]
+fn main() {
+    // Of the random tokens, 8 begin with 11 and 8 with 7. A token that matches a guess by chance slows its refusal, so both
+    // guesses need as many of them. Then only the secret's session tells the two apart.
+    let none = [11u8; 32];
+    let mut nearly = SECRET;
+    nearly[30] = 255;
+    nearly[31] = 255;
+    let (alike, mixed) = (alike(), mixed());
+    // The guesses take turns, and each is first as often as the other, so that a slow moment of the computer hits both.
+    for _ in 0..8 {
+        refuse("alike", 0, &alike, &none);
+        refuse("alike", 30, &alike, &nearly);
+        refuse("mixed", 0, &mixed, &none);
+        refuse("mixed", 30, &mixed, &nearly);
+        refuse("mixed", 30, &mixed, &nearly);
+        refuse("mixed", 0, &mixed, &none);
+        refuse("alike", 30, &alike, &nearly);
+        refuse("alike", 0, &alike, &none);
+    }
+}

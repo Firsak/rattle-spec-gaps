@@ -83,6 +83,7 @@ tools/rt.sh test //code/...       # the tests
 tools/lint.py                     # what a proof can't see
 formal/check.sh                   # the mathematical part, with two checkers
 tools/plant.py                    # all 58 holes
+tools/timing.py                   # how long a refusal takes
 ```
 
 Don't run Rattle or AnTT on code that you don't trust: they give no protection from hostile code, dependencies or build files.
@@ -102,6 +103,7 @@ Don't run Rattle or AnTT on code that you don't trust: they give no protection f
 | [`code/demo`](code/demo) | a program that calls all of it |
 | [`formal`](formal) | the same question as pure mathematics, in the proof language AnTT |
 | [`tools/plant.py`](tools/plant.py) | plants the 58 holes and sees who notices |
+| [`tools/timing.py`](tools/timing.py), [`code/timing`](code/timing) | measure whether the time of a refusal depends on how much of a guess is right |
 | [`upstream-checks`](upstream-checks) | checks of bugs in Rattle itself that others had already published |
 | [`spec-gap-lab`](spec-gap-lab) | small examples in Python, Rust, TypeScript, Go and C |
 | [`claude_docs`](claude_docs) | detailed notes: design, plan, list of bugs, lessons |
@@ -116,7 +118,7 @@ Don't run Rattle or AnTT on code that you don't trust: they give no protection f
   that doesn't do what its source says. One of those is reproduced here.
 - That there is a new vulnerability in Rattle. Every Rattle bug in
   [`upstream-issues.md`](claude_docs/upstream-issues.md) comes from public sources. Some of them are reproduced here.
-- That the time of an answer is safe. It was measured once, and the benchmark isn't in this repository.
+- That the time of an answer is safe. [`tools/timing.py`](tools/timing.py) measures it, and a measurement on one computer is no proof.
 
 What isn't done yet: [`claude_docs/implementation-plan.md`](claude_docs/implementation-plan.md).
 

@@ -132,16 +132,27 @@ Bob tries to guess somebody's key. The server compares his guess with the real o
 ![If the server stops at the first wrong letter, a guess that is nearly right takes longer](img/clock.svg)
 
 If it stops early, its speed depends on how good his guess is. **Rattle's checker doesn't notice this**, because no promise speaks of time. The server in
-this project always reads the whole key. That its time gives nothing away was measured once, and not proved.
+this project always reads the whole key, and both guesses that were tried took it the same time. That was measured, and not proved.
 
 <details>
 <summary><b>In technical words</b></summary>
 
 The order is `SPEC_ORDER` in [`tools/plant.py`](../tools/plant.py), and the time is `EARLY`.
 
-The factor of 16 comes from 2000 sessions whose tokens all agreed with the guess in the first 30 of 32 bytes. With one such token
-among random ones the gap should be far smaller, though that wasn't measured. No real attack was tried either. So this
-shows that the time depends on a secret, not that a token can be guessed this way in practice.
+[`tools/timing.py`](../tools/timing.py) builds the server twice, with the real check and with the one that stops early. Both
+get all their proofs, and Rattle's default level of optimization. Then it measures 2000 refusals inside one program, with no
+network, in milliseconds. These are medians from one laptop:
+
+| Sessions | The check | No byte right | 30 of 32 right | Ratio |
+|---|---|---|---|---|
+| 2000 tokens that all begin like the nearly right guess | reads all 32 bytes | 88 | 88 | 1.0 |
+| | stops at the first wrong byte | 7.7 | 88 | 11 |
+| one such token among random ones | reads all 32 bytes | 88 | 88 | 1.0 |
+| | stops at the first wrong byte | 7.9 | 8.0 | 1.01 |
+
+The picture shows the first kind, which was made to show the difference. In real use tokens are random, and there the gap was
+only about 1 %. Tokens that match a guess by chance can change the time by as much. No real attack was tried. So this shows
+that the time depends on a secret, not that a token can be guessed this way in practice.
 
 </details>
 

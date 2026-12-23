@@ -1,0 +1,12 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+# tools/timing.py builds this twice: with the real service, and with a copy whose token check stops early.
+rattle_binary(
+    name = "timing",
+    logic = "//code:logic",
+    deps = [
+        "//code/server",
+        "//code/service",
+        "@rattle//library/std",
+    ],
+)

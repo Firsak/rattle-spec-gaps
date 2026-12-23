@@ -148,9 +148,11 @@ store had over a hundred documents.
 - The core `server` can still be used by crates in `//code`. A program that calls it directly goes round the door.
 
 ### What the proof doesn't say
-- **Time.** `EARLY` in `tools/plant.py`: a token comparison that stops early passes every proof and test, and a refusal with 30
-  right bytes of 32 takes 16 times as long as one with none (35.8 ms against 2.3 ms for 2000 requests to 2000 sessions). The service reads all 32 bytes: 7.3 and 7.2 ms. This was measured once, on an `o3` build without proofs, and the benchmark wasn't
-  kept. It favours the attacker: all 2000 tokens agreed with the guess in the first 30 bytes. No real attack was tried.
+- **Time.** `EARLY` in `tools/plant.py`: a token comparison that stops early passes every proof and test. `tools/timing.py`
+  builds both versions with all proofs, at the default level of optimization, and measures 2000 refusals against 2000
+  sessions. If all tokens begin like the guess, the early stop takes 7.7 ms with no byte right and 88 ms with 30 of 32 right,
+  about 11 times as long. With one such token among random ones, the gap is about 1 %. The service reads all 32 bytes: 88 ms
+  for both guesses. These are medians from one laptop (i7-8665U), on 2026-12-23. No real attack was tried.
 - **Memory.** The heap or the stack may run out. The log grows with each request, also a stranger's.
 - **What a clause can't see.** Two `Vec`s with different capacities are equal to it, and the contract is silent about statics. A
   proved server can carry out somebody's secret that way: `CAPACITY`, `CLEARED` and `STATIC` in `tools/plant.py`.

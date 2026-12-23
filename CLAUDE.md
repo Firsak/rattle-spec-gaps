@@ -20,6 +20,7 @@ Rattle: research preview, commit `3237c149`, built from source. Run Bazel from t
 - `tools/rt.sh run //code/server:server.dev`: a quick check of the server, with no verdict.
 - `tools/rt.sh build //code/demo`: the verdict on everything (`server`, `service` and the promises). `tools/rt.sh test //code/...`: tests.
 - `tools/plant.py [NAME …]`: planted holes in copies of `server` and `service` (about 10 s for one).
+- `tools/timing.py`: how long a refusal takes, with the real token check and with one that stops early (about a minute).
 - `tools/lint.py`: what a contract can't see (statics, a `Vec`'s capacity) and ways in with no promise. Run after editing `src/`.
 - `upstream-checks/check.sh` and `compiler.sh`: the published bugs, without the compiler and with it.
 - `python3 tools/matrix.py`: the proved matrix (saved in `formal/MATRIX.md`).

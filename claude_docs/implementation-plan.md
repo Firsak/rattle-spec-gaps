@@ -63,8 +63,8 @@ Needs the compiler. Its README gives 4–6 hours for the bootstrap on 12 cores; 
 - [ ] Creating a document through `handle`: ids in sequence give away how many there are, so it needs another kind of id or an
       entry in the S15 registry
 - [ ] A limit for the log and for the session table: a stranger can grow the log without end
-- [ ] Measuring time as a standing check, with a benchmark in the repository, and with one matching token among random ones
-      (nothing catches `EARLY`; it was measured once, with tokens that were all alike)
+- [x] Measuring time: `code/timing` and `tools/timing.py`, with all proofs, and with one matching token among random ones too
+- [ ] Measuring time as a standing check that can fail (nothing catches `EARLY` by itself)
 - [ ] An authorization token that is bound to the id and the epoch (S01–S05, S17)
 
 ## Phase 2. Channels
